@@ -23,3 +23,11 @@ Provide these settings through the host's secret and environment configuration:
 Employee images are encrypted in the database with AES-256-GCM. Only authenticated administrators may fetch them. Store backups and the document key securely and separately. Back up SQLite using its online backup mechanism or with the service stopped. Retain the existing key when redeploying so the app can still read stored images.
 
 Monthly budgets are fixed recurring targets. Salary estimates use current active employee records and full monthly salaries for employees who joined by the end of the selected month. Expenses and income are grouped by entry date, and income totals sum the amounts recorded under each project or stakeholder. There are no allocation percentages or historical payroll snapshots.
+
+## Bank account and monthly settlement
+
+Set the Qualitx bank opening date and balance before reconciling activity. Qualitx income adds to the bank ledger automatically, and Qualitx-paid expenses reduce it. Partner income stays with its recipient until settlement. Existing income entries default to Qualitx after the migration and can be edited to correct the recipient.
+
+The monthly settlement reserves 5% of all recorded income for donations, then deducts the fixed salary and office budgets. The positive remainder is split equally in paisa between Hamza Majid and Abdul Rehman. An odd paisa stays with Qualitx. Each partner's share is increased by personally paid expenses and reduced by income already received. A negative result is a deposit owed to Qualitx and a positive result is a payout owed by Qualitx. Record actual partner transfers in the bank tab against the month they settle.
+
+Use **Record salary payment** when payroll is paid to snapshot that month's active salaries and deduct them from the bank on the payment date. The bank tab also shows the projected balance after pending salaries. The donation reserve is part of the allocation calculation. A donation affects cash when entered as an expense with Qualitx as payer.

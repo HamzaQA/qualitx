@@ -12,7 +12,11 @@ const isoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karach
 const pkr = value => `PKR ${currency.format(value)}`;
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const sum = rows => rows.reduce((total, row) => total + row.amount, 0);
-const tableNames = ['overview', 'employees', 'expenses', 'income'];
+const tableNames = ['overview', 'employees', 'expenses', 'income', 'bank'];
+const accountName = value => ({ Qualitx: 'Qualitx bank account', Hamza: 'Hamza Majid', 'Abdul Rehman': 'Abdul Rehman' })[value];
+const bankCurrency = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const paisa = value => `PKR ${bankCurrency.format(value / 100)}`;
+const toPaisa = value => Math.round(Number(value) * 100);
 const documentTypes = [['photo', 'Employee photo'], ['cnicFront', 'CNIC front'], ['cnicBack', 'CNIC back']];
 let state;
 let save;
@@ -20,6 +24,7 @@ let loading = 0;
 let busy = false;
 
 month.value = isoToday().slice(0, 7);
+let selectedMonth = month.value;
 const currentView = () => tableNames.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
 const entryDate = () => isoToday().startsWith(month.value) ? isoToday() : month.value + '-01';
 const monthLabel = () => new Intl.DateTimeFormat('en-PK', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(month.value + '-01T00:00:00Z'));
@@ -75,13 +80,13 @@ function breakdown(title, pairs) {
 }
 function overview() {
   const active = state.employees.filter(e => e.status === 'Active' && e.joinDate.slice(0, 7) <= month.value);
-  const salaries = active.reduce((total, employee) => total + employee.salary, 0);
+  const salaries = state.bank.payroll?.amount ?? active.reduce((total, employee) => total + employee.salary, 0);
   const expenses = sum(state.expenses);
   const income = sum(state.income);
   const payerTotals = totals(state.expenses, 'payer');
   return header('Overview', `Monthly finances for ${escape(monthLabel())} · All amounts in PKR`, button('budget', 'Edit monthly budgets', true)) +
     `<div class="metric-grid">
-      ${budgetCard('Salary estimate', salaries, state.budget.salary, `${active.length} active ${active.length === 1 ? 'employee' : 'employees'} joined by month end`)}
+      ${budgetCard('Salary estimate', salaries, state.budget.salary, state.bank.payroll ? 'Payroll recorded' : `${active.length} active ${active.length === 1 ? 'employee' : 'employees'} joined by month end`)}
       ${budgetCard('Office expenses', expenses, state.budget.office, `${state.expenses.length} recorded ${state.expenses.length === 1 ? 'expense' : 'expenses'}`)}
       <article class="card metric"><h2>Monthly income</h2><strong>${pkr(income)}</strong><p>Estimated balance after expenses and salaries</p><div class="budget-line"><b class="${income - expenses - salaries < 0 ? 'over' : ''}">${pkr(income - expenses - salaries)}</b></div></article>
     </div><div class="breakdown-grid">
@@ -117,11 +122,107 @@ function ledger(type) {
   return header(title, `${escape(monthLabel())} · ${pkr(sum(rows))} total`, actions) +
     `<div class="ledger">${table(expense
       ? ['Date', 'Expense type', 'Paid by', 'Description', 'Amount', 'Actions']
-      : ['Date', 'Project or stakeholder', 'Description', 'Amount', 'Actions'],
+      : ['Date', 'Project or stakeholder', 'Received by', 'Description', 'Amount', 'Actions'],
       rows.map(row => `<tr><td>${row.date}</td><td><strong>${escape(expense ? row.category : row.name)}</strong></td>
-        ${expense ? `<td>${escape(row.payer)}</td>` : ''}<td>${escape(row.description || '—')}</td><td>${pkr(row.amount)}</td><td>${actionsFor(type, row.id)}</td></tr>`),
+        ${expense ? `<td>${escape(accountName(row.payer))}</td>` : `<td>${escape(accountName(row.recipient))}</td>`}<td>${escape(row.description || '—')}</td><td>${pkr(row.amount)}</td><td>${actionsFor(type, row.id)}</td></tr>`),
       `No ${title.toLowerCase()} recorded for this month.`)}${summary}</div>`;
 }
+function bankPage() {
+  const { bank, settlement } = state;
+  const pending = bank.pendingPayroll?.amount ?? 0;
+  const opening = bank.opening
+    ? `${paisa(bank.opening.amount)} on ${bank.opening.date}`
+    : 'Set the starting amount and date to track your bank balance.';
+  const payrollNote = bank.payroll
+    ? `Payroll of ${pkr(bank.payroll.amount)} was recorded on ${bank.payroll.date}.`
+    : pending ? `Estimated payroll is ${pkr(pending)} for this month.` : 'No payroll is due for this month.';
+  const payrollAction = bank.payroll
+    ? button('bank:undo-payroll', 'Reverse payroll entry', true)
+    : bank.opening && pending ? button('bank:payroll', 'Record salary payment', true) : '';
+  const settlementRows = settlement.partners.map(row => {
+    const title = row.due < 0 ? 'Deposit to Qualitx' : row.due > 0 ? 'Pay out from Qualitx' : 'Settled';
+    const action = bank.opening && row.due
+      ? button(`bank:transfer:${row.partner}`, row.due < 0 ? 'Record deposit' : 'Record payout', true)
+      : '';
+    return `<article class="card breakdown">
+      <h2>${accountName(row.partner)}</h2>
+      <dl><div><dt>Equal share</dt><dd>${paisa(settlement.equalShare)}</dd></div>
+      <div><dt>Expenses paid personally</dt><dd>+${paisa(row.reimbursable)}</dd></div>
+      <div><dt>Income already held</dt><dd>−${paisa(row.held)}</dd></div>
+      <div><dt>Net transfers to Qualitx</dt><dd>${paisa(row.transferred)}</dd></div>
+      <div class="settlement-due"><dt>${title}</dt><dd>${paisa(Math.abs(row.due))}</dd></div></dl>${action}</article>`;
+  }).join('');
+  return header('Bank Account', `Qualitx bank ledger · ${escape(monthLabel())}`,
+    button('bank:opening', bank.opening ? 'Edit initial balance' : 'Set initial balance', true)) +
+    `<div class="breakdown-grid bank-summary">
+      <article class="card metric"><h2>Available balance through month-end</h2><strong>${bank.balance === null ? 'Unavailable' : paisa(bank.balance)}</strong>
+        <p>${opening}</p>${bank.balance !== null && pending ? `<p>After pending salaries ${paisa(bank.balance - pending * 100)}</p>` : ''}</article>
+      <article class="card metric"><h2>Employee salaries</h2><p>${payrollNote}</p>${payrollAction}</article>
+    </div>
+    <section class="bank-section" aria-labelledby="settlement-title">
+      <h2 id="settlement-title">Monthly settlement</h2>
+      <div class="breakdown-grid">
+        <article class="card breakdown"><h2>Income allocation</h2>
+          <dl><div><dt>Total monthly income</dt><dd>${paisa(settlement.totalIncome)}</dd></div>
+          <div><dt>Donation (5%)</dt><dd>−${paisa(settlement.donation)}</dd></div>
+          <div><dt>Employee salary budget</dt><dd>−${paisa(settlement.salaryReserve)}</dd></div>
+          <div><dt>Office expense budget</dt><dd>−${paisa(settlement.officeReserve)}</dd></div>
+          <div><dt>${settlement.remaining < 0 ? 'Budget shortfall' : 'Remaining after reserves'}</dt><dd>${paisa(Math.abs(settlement.remaining))}</dd></div>
+          ${settlement.roundingReserve ? `<div><dt>Rounding retained by Qualitx</dt><dd>${paisa(settlement.roundingReserve)}</dd></div>` : ''}
+          </dl>
+        </article>
+        ${settlementRows}
+      </div>
+    </section>
+    <section class="bank-section" aria-labelledby="movements-title">
+      <h2 id="movements-title">Bank activity this month</h2>
+      ${table(['Date', 'Transaction', 'Details', 'Amount'], bank.movements.map(row =>
+        `<tr><td>${row.date}</td><td>${row.kind}</td><td>${escape(row.kind === 'Partner transfer' ? accountName(row.label) : row.label)}</td><td>${row.amount > 0 ? '+' : ''}${paisa(row.amount)}</td></tr>`),
+        'No bank activity recorded from the opening date for this month.')}
+    </section>
+    ${bank.transfers.length ? `<section class="bank-section" aria-labelledby="transfers-title"><h2 id="transfers-title">Recorded settlement transfers</h2>
+      ${table(['Date', 'Partner', 'Direction', 'Amount', 'Actions'], bank.transfers.map(row =>
+        `<tr><td>${row.date}</td><td>${accountName(row.partner)}</td><td>${row.amount > 0 ? 'Deposit' : 'Payout'}</td><td>${paisa(Math.abs(row.amount))}</td><td>${button('bank:undo-transfer:' + row.id, 'Reverse entry', true)}</td></tr>`),
+        '')}</section>` : ''}
+    <p class="footnote">Income received by Qualitx and expenses paid by Qualitx post to the bank ledger automatically. Budgets and the donation reserve affect the split. Bank activity reflects recorded transactions.</p>`;
+}
+
+function bankEditor(action, id) {
+  const reportingMonth = month.value;
+  const bank = state.bank;
+  if (action === 'opening') {
+    const opening = bank.opening ?? {};
+    openEditor('Initial bank balance', input('date', 'Opening date', opening.date ?? reportingMonth + '-01', 'date') +
+      input('amount', 'Initial balance (PKR)', opening.amount === undefined ? '' : (opening.amount / 100).toFixed(2), 'number', 'required min="0" step="0.01"') +
+      '<p class="muted">The balance includes bank transactions dated on or after the opening date.</p>', async data => {
+      await api('bank/opening', 'PUT', { date: data.get('date'), amount: toPaisa(data.get('amount')) });
+      return 'Initial balance saved.';
+    });
+  } else if (action === 'payroll') {
+    openEditor('Record salary payment', `<p>Record ${pkr(bank.pendingPayroll.amount)} in salary payments for ${escape(monthLabel())}. This amount will be deducted from the Qualitx bank account.</p>` +
+      input('date', 'Payment date', isoToday() < reportingMonth + '-01' ? entryDate() : isoToday(), 'date'), async data => {
+      await api('bank/payroll', 'POST', { month: reportingMonth, date: data.get('date') });
+      return 'Salary payment recorded.';
+    }, 'Record payment');
+  } else if (action === 'transfer') {
+    const row = state.settlement.partners.find(partner => partner.partner === id);
+    const direction = row.due < 0 ? 'deposit' : 'payout';
+    openEditor(direction === 'deposit' ? 'Record partner deposit' : 'Record partner payout',
+      `<p>${accountName(id)} · Settlement for ${escape(monthLabel())}</p>` +
+      input('date', 'Transfer date', isoToday(), 'date') +
+      input('amount', 'Amount (PKR)', (Math.abs(row.due) / 100).toFixed(2), 'number', 'required min="0.01" step="0.01"'), async data => {
+        await api('bank/transfers', 'POST', { month: reportingMonth, date: data.get('date'), partner: id, direction, amount: toPaisa(data.get('amount')) });
+        return 'Bank transfer recorded.';
+      }, 'Record transfer');
+  } else {
+    const payroll = action === 'undo-payroll';
+    openEditor('Reverse bank entry', `<p>Reverse this ${payroll ? 'salary payment' : 'partner transfer'} in the bank ledger?</p>`, async () => {
+      await api(payroll ? 'bank/payroll/' + reportingMonth : 'bank/transfers/' + id, 'DELETE', {});
+      return 'Bank entry reversed.';
+    }, 'Reverse entry');
+  }
+}
+
 function render() {
   const current = currentView();
   for (const link of document.querySelectorAll('nav a')) {
@@ -129,7 +230,7 @@ function render() {
     else link.removeAttribute('aria-current');
   }
   if (!state) return;
-  view.innerHTML = current === 'overview' ? overview() : current === 'employees' ? employees() : ledger(current);
+  view.innerHTML = current === 'overview' ? overview() : current === 'employees' ? employees() : current === 'bank' ? bankPage() : ledger(current);
 }
 function input(name, label, value = '', type = 'text', attributes = 'required') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${attributes}></label>`;
@@ -193,15 +294,15 @@ function ledgerEditor(type, row) {
     ${input('date','Date',row?.date ?? entryDate(),'date')}
     ${input('amount','Amount (PKR)',row?.amount,'number','required min="1" step="1"')}
     ${expense
-      ? select('category','Expense type',state.categories,row?.category) + select('payer','Paid by',state.payers,row?.payer)
-      : select('project','Project or stakeholder',state.projects.map(p=>[p.id,p.name]),row?.project)}
+      ? select('category','Expense type',state.categories,row?.category) + select('payer','Paid by',state.payers.map(payer => [payer, accountName(payer)]),row?.payer)
+      : select('project','Project or stakeholder',state.projects.map(p=>[p.id,p.name]),row?.project) + select('recipient','Received by',state.payers.map(recipient => [recipient, accountName(recipient)]),row?.recipient ?? 'Qualitx')}
     </div><label>Description (optional)<textarea name="description" rows="3" maxlength="1000">${escape(row?.description)}</textarea></label>`;
   openEditor((row ? 'Edit ' : 'Add ') + label, markup, async data => {
     const payload = Object.fromEntries(data);
     payload.amount = Number(payload.amount);
     if (!expense) payload.project = Number(payload.project);
     await api(row ? type + '/' + row.id : type, row ? 'PUT' : 'POST', payload);
-    month.value = payload.date.slice(0, 7);
+    selectedMonth = month.value = payload.date.slice(0, 7);
     return expense ? 'Expense saved.' : 'Income saved.';
   });
 }
@@ -218,7 +319,9 @@ view.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
   if (!target || !state) return;
   const [type, action, id] = target.dataset.action.split(':');
-  if (type === 'budget') {
+  if (type === 'bank') {
+    bankEditor(action, id);
+  } else if (type === 'budget') {
     openEditor('Edit monthly budgets', input('salary','Salary budget (PKR)',state.budget.salary,'number','required min="0" step="1"') +
       input('office','Office expenses budget (PKR)',state.budget.office,'number','required min="0" step="1"'), async data => {
       await api('budget','PUT',{salary:Number(data.get('salary')),office:Number(data.get('office'))});
@@ -260,5 +363,13 @@ editor.addEventListener('submit', async event => {
 for (const id of ['cancel','cancel-top']) document.querySelector('#' + id).onclick = () => { if (!busy) dialog.close(); };
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 window.addEventListener('hashchange', () => { message(''); render(); });
-month.addEventListener('change', () => { if (month.validity.valid && month.value) { message(''); refresh().catch(() => {}); } });
+month.addEventListener('change', () => {
+  if (!month.validity.valid || !month.value) {
+    month.value = selectedMonth;
+    return;
+  }
+  selectedMonth = month.value;
+  message('');
+  refresh().catch(() => {});
+});
 refresh().catch(() => {});

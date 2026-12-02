@@ -158,3 +158,21 @@ dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); }
   .actions { width: 100%; }
   .page { padding: 18px 14px; }
 }
+
+.bank-summary { margin-top: 0; }
+.bank-section { margin-top: 24px; }
+.bank-section > h2 { font-size: 22px; margin-bottom: 12px; }
+.bank-section .breakdown-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0; }
+.bank-summary .metric button, .bank-section .breakdown button { margin-top: 14px; }
+.bank-section .settlement-due { color: #794000; font-weight: 700; }
+.bank-section dd { white-space: nowrap; }
+
+@media (max-width: 1050px) {
+  .bank-section .breakdown-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .sidebar nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .bank-section .breakdown-grid { grid-template-columns: minmax(0, 1fr); }
+}

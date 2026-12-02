@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { bankRecipient, monthlySettlement, partners } from './accounting.mjs';
 
 const demo = process.argv.includes('--demo');
 const password = process.env.ERP_ADMIN_PASSWORD;
@@ -24,6 +25,13 @@ db.exec(`
   PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), salary INTEGER NOT NULL, office INTEGER NOT NULL);
   INSERT OR IGNORE INTO budget VALUES(1, 0, 0);
+  CREATE TABLE IF NOT EXISTS bank_opening (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT NOT NULL, amount INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS payroll (
+    month TEXT PRIMARY KEY, date TEXT NOT NULL, amount INTEGER NOT NULL, employees INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bank_transfers (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, month TEXT NOT NULL, partner TEXT NOT NULL, amount INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS employees (
     id INTEGER PRIMARY KEY, firstName TEXT NOT NULL, lastName TEXT NOT NULL,
     salary INTEGER NOT NULL, joinDate TEXT NOT NULL, leaveQuota INTEGER NOT NULL,
@@ -43,11 +51,14 @@ db.exec(`
     description TEXT NOT NULL, amount INTEGER NOT NULL
   );
 `);
+if (!db.prepare("PRAGMA table_info('income')").all().some(column => column.name === 'recipient')) {
+  db.exec("ALTER TABLE income ADD COLUMN recipient TEXT NOT NULL DEFAULT 'Qualitx'");
+}
 const initialProjects = ['Upwork H', 'Upwork A', 'Navigo', 'TOT', 'Xupervisor', 'Volopa', 'Upwork Z', 'WizJob'];
 if (!db.prepare('SELECT 1 FROM projects LIMIT 1').get()) {
   for (const name of initialProjects) db.prepare('INSERT INTO projects(name) VALUES(?)').run(name);
 }
-const payers = ['Qualitx', 'Hamza', 'Abdul Rehman'];
+const payers = [bankRecipient, ...partners];
 const categories = [
   'Internet', 'Electricity', 'Grocery', 'Food', 'Gas', 'Commitee', 'Chairs Sale/Purchase',
   'Team Lunch/Dinner/pool', 'New Laptop', 'Rent', 'LinkedIn Sales Nav', 'Resource Upwork Refund',
@@ -164,18 +175,47 @@ function saveEmployee(body, id) {
   }
   return { id };
 }
+function validMonth(month) {
+  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new RequestError('Choose a valid month.');
+  return month;
+}
+function activePayroll(month) {
+  return db.prepare("SELECT COALESCE(SUM(salary),0) AS amount, COUNT(*) AS employees FROM employees WHERE status='Active' AND substr(joinDate,1,7)<=?").get(month);
+}
+function bankState(month) {
+  const opening = db.prepare('SELECT date, amount FROM bank_opening WHERE id=1').get();
+  const payroll = db.prepare('SELECT * FROM payroll WHERE month=?').get(month);
+  const transfers = db.prepare('SELECT * FROM bank_transfers WHERE month=? ORDER BY date,id').all(month);
+  const pendingPayroll = payroll ? null : activePayroll(month);
+  if (!opening || opening.date.slice(0, 7) > month) return { opening, payroll, transfers, pendingPayroll, balance: null, movements: [] };
+
+  const movements = db.prepare(`
+    WITH activity AS (
+    SELECT date, 'Income' AS kind, projects.name AS label, amount*100 AS amount
+      FROM income JOIN projects ON projects.id=income.project WHERE recipient='Qualitx'
+    UNION ALL SELECT date, 'Expense',category,-amount*100 FROM expenses WHERE payer='Qualitx'
+    UNION ALL SELECT date, 'Payroll',month,-amount*100 FROM payroll
+    UNION ALL SELECT date, 'Partner transfer',partner,amount FROM bank_transfers
+    )
+    SELECT * FROM activity WHERE date BETWEEN ? AND ? ORDER BY date DESC
+  `).all(opening.date, month + '-31');
+  const balance = movements.reduce((total, row) => total + row.amount, opening.amount);
+  return { opening, payroll, transfers, pendingPayroll, balance, movements: movements.filter(row => row.date.startsWith(month)) };
+}
 function state(month) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new RequestError('Choose a valid month.');
+  validMonth(month);
+  const budget = db.prepare('SELECT salary,office FROM budget WHERE id=1').get();
+  const expenses = db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%');
+  const income = db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%');
+  const bank = bankState(month);
   return {
-    demo, categories, payers,
-    budget: db.prepare('SELECT salary,office FROM budget WHERE id=1').get(),
+    demo, categories, payers, budget, expenses, income, bank,
+    settlement: monthlySettlement({ income, expenses, budget, transfers: bank.transfers }),
     employees: db.prepare(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicBack') AS cnicBack
       FROM employees e ORDER BY lastName,firstName,id`).all(),
     projects: db.prepare('SELECT * FROM projects ORDER BY name').all(),
-    expenses: db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%'),
-    income: db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%'),
   };
 }
 function writeLedger(table, body, id) {
@@ -184,7 +224,7 @@ function writeLedger(table, body, id) {
   const amount = integer(body.amount, 'amount in PKR', 1);
   const fields = table === 'expenses'
     ? ['date,category,payer,description,amount', [entryDate, choice(body.category, categories, 'expense type'), choice(body.payer, payers, 'payer'), description, amount]]
-    : ['date,project,description,amount', [entryDate, integer(body.project, 'project', 1), description, amount]];
+    : ['date,project,description,amount,recipient', [entryDate, integer(body.project, 'project', 1), description, amount, choice(body.recipient ?? bankRecipient, payers, 'income recipient')]];
   const [columns, values] = fields;
   if (table === 'income') requireRow('projects', values[1]);
   if (!id) return { id: Number(db.prepare(`INSERT INTO ${table}(${columns}) VALUES(${values.map(() => '?').join(',')})`).run(...values).lastInsertRowid) };
@@ -224,6 +264,46 @@ createServer(async (request, response) => {
       const data = decrypt(row.payload, employee, kind);
       response.writeHead(200, { 'Content-Type': row.mime });
       return response.end(data);
+    }
+    if (method === 'PUT' && path === '/api/bank/opening') {
+      const body = await jsonBody(request);
+      db.prepare('INSERT OR REPLACE INTO bank_opening VALUES(1,?,?)').run(date(body.date), integer(body.amount, 'initial balance', 0, 100_000_000_000_000));
+      return send(200, { saved: true });
+    }
+    if (method === 'POST' && path === '/api/bank/payroll') {
+      const body = await jsonBody(request);
+      const month = validMonth(body.month);
+      const paidOn = date(body.date);
+      if (paidOn.slice(0, 7) < month) throw new RequestError('Payment date cannot be before the payroll month.');
+      const opening = db.prepare('SELECT date FROM bank_opening WHERE id=1').get();
+      if (!opening || paidOn < opening.date) throw new RequestError('Set an opening date on or before the payment date.');
+      const payroll = activePayroll(month);
+      if (!payroll.amount) throw new RequestError('There are no salaries to record for this month.');
+      const result = db.prepare('INSERT OR IGNORE INTO payroll VALUES(?,?,?,?)').run(month, paidOn, payroll.amount, payroll.employees);
+      if (!result.changes) throw new RequestError('Payroll is already recorded for this month.', 409);
+      return send(201, payroll);
+    }
+    if (method === 'POST' && path === '/api/bank/transfers') {
+      const body = await jsonBody(request);
+      const transferDate = date(body.date);
+      const month = validMonth(body.month);
+      const partner = choice(body.partner, partners, 'partner');
+      const direction = choice(body.direction, ['deposit', 'payout'], 'transfer direction');
+      const amount = integer(body.amount, 'transfer amount', 1, 100_000_000_000_000);
+      const opening = db.prepare('SELECT date FROM bank_opening WHERE id=1').get();
+      if (!opening || transferDate < opening.date) throw new RequestError('Set an opening date on or before the transfer date.');
+      const result = db.prepare('INSERT INTO bank_transfers(date,month,partner,amount) VALUES(?,?,?,?)')
+        .run(transferDate, month, partner, direction === 'deposit' ? amount : -amount);
+      return send(201, { id: Number(result.lastInsertRowid) });
+    }
+    const bankRecord = /^\/api\/bank\/(transfers\/(\d+)|payroll\/(\d{4}-\d{2}))$/.exec(path);
+    if (method === 'DELETE' && bankRecord) {
+      await jsonBody(request);
+      const result = bankRecord[2]
+        ? db.prepare('DELETE FROM bank_transfers WHERE id=?').run(integer(Number(bankRecord[2]), 'record ID', 1))
+        : db.prepare('DELETE FROM payroll WHERE month=?').run(validMonth(bankRecord[3]));
+      if (!result.changes) throw new RequestError('Record not found.', 404);
+      return send(200, { deleted: true });
     }
     if (method === 'PUT' && path === '/api/budget') {
       const body = await jsonBody(request);
