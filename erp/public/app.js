@@ -53,7 +53,7 @@ async function refresh() {
   const requestedMonth = month.value;
   if (loadedMonth !== requestedMonth) {
     state = undefined;
-    view.innerHTML = '<p>Loading workspace…</p>';
+    view.innerHTML = '<p role="status">Loading workspace…</p>';
   }
   try {
     const result = await api('state?month=' + encodeURIComponent(requestedMonth));
@@ -62,7 +62,9 @@ async function refresh() {
     loadedMonth = requestedMonth;
     document.querySelector('#mode').hidden = !state.demo;
     const accountLabel = document.querySelector('#account-label');
-    accountLabel.textContent = state.user.username;
+    document.querySelector('#account-name').textContent = state.user.username;
+    document.querySelector('#account-role').textContent = roleLabel(state.user.role);
+    document.querySelector('#account-avatar').textContent = state.user.username.slice(0, 1).toUpperCase();
     accountLabel.hidden = false;
     render();
   } catch (error) {
@@ -79,8 +81,8 @@ function header(title, description, actions = '') {
 const button = (action, text, secondary = false) => `<button type="button" data-action="${action}"${secondary ? ' class="quiet"' : ''}>${text}</button>`;
 function budgetCard(title, used, limit, detail) {
   const remaining = limit - used;
-  return `<article class="card metric"><h2>${title}</h2><strong>${pkr(used)}</strong><p>${detail}</p>
-    ${limit ? `<progress max="${limit}" value="${Math.min(used, limit)}" aria-label="${title} used"></progress><div class="budget-line"><span>${pkr(limit)} budget</span><b class="${remaining < 0 ? 'over' : ''}">${pkr(Math.abs(remaining))} ${remaining < 0 ? 'over' : 'remaining'}</b></div>` : '<div class="budget-line">Monthly budget pending</div>'}</article>`;
+  return `<article class="card metric metric-budget"><h2>${title}</h2><strong>${pkr(used)}</strong><p>${detail}</p>
+    ${limit ? `<progress class="${remaining < 0 ? 'budget-over' : ''}" max="${limit}" value="${Math.min(used, limit)}" aria-label="${title} used"></progress><div class="budget-line"><span>${pkr(limit)} budget</span><b class="${remaining < 0 ? 'over' : ''}">${pkr(Math.abs(remaining))} ${remaining < 0 ? 'over' : 'remaining'}</b></div>` : '<div class="budget-line">Monthly budget pending</div>'}</article>`;
 }
 function totals(rows, key) {
   const groups = new Map();
@@ -92,37 +94,87 @@ function breakdown(title, pairs) {
     ? `<dl>${pairs.map(([label, amount]) => `<div><dt>${escape(label)}</dt><dd>${pkr(amount)}</dd></div>`).join('')}</dl>`
     : '<p class="muted">No entries for this month.</p>'}</section>`;
 }
+function incomeAndCosts(income, expenses, salaries) {
+  const rows = [['Income', income, 'income'], ['Office expenses', expenses, 'office'], ['Salary estimate', salaries, 'salary']];
+  const scale = Math.max(1, ...rows.map(([, amount]) => amount));
+  return `<section class="card chart-panel" aria-labelledby="income-costs">
+    <h2 id="income-costs">Income and costs</h2>
+    <ul class="finance-chart">${rows.map(([label, amount, tone]) =>
+      `<li><div><span>${label}</span><strong>${pkr(amount)}</strong></div><meter class="chart-${tone}" min="0" max="${scale}" value="${amount}" aria-label="${label}"></meter></li>`
+    ).join('')}</ul>
+  </section>`;
+}
 function overview() {
   const paidSalaries = state.salaries.paid.reduce((total, row) => total + row.transferred, 0);
   const salaries = state.bank.payroll?.amount ?? (paidSalaries + state.bank.pendingPayroll.amount);
   const expenses = sum(state.expenses);
   const income = sum(state.income);
+  const balance = income - expenses - salaries;
   const payerTotals = totals(state.expenses, 'payer');
-  return header('Overview', `Monthly finances for ${escape(monthLabel())} · All amounts in PKR`, button('budget', 'Edit monthly budgets', true)) +
+  return header('Overview', `Monthly finances for ${escape(monthLabel())}`, button('budget', 'Edit monthly budgets', true)) +
     `<div class="metric-grid">
-      ${budgetCard('Salary estimate', salaries, state.budget.salary, state.bank.payroll ? 'Payroll recorded' : `${pkr(paidSalaries)} paid · ${state.salaries.pending.length} pending`)}
+      <article class="card metric metric-income"><h2>Monthly income</h2><strong>${pkr(income)}</strong>
+        <p>${state.income.length} recorded ${state.income.length === 1 ? 'entry' : 'entries'}</p>
+        <a class="metric-link" href="#income">View income</a>
+      </article>
       ${budgetCard('Office expenses', expenses, state.budget.office, `${state.expenses.length} recorded ${state.expenses.length === 1 ? 'expense' : 'expenses'}`)}
-      <article class="card metric"><h2>Monthly income</h2><strong>${pkr(income)}</strong><p>Estimated balance after expenses and salaries</p><div class="budget-line"><b class="${income - expenses - salaries < 0 ? 'over' : ''}">${pkr(income - expenses - salaries)}</b></div></article>
-    </div><div class="breakdown-grid">
-      ${breakdown('Expenses by payer', state.payers.map(payer => [payer, payerTotals.get(payer) ?? 0]))}
+      ${budgetCard('Salary estimate', salaries, state.budget.salary, state.bank.payroll ? 'Payroll recorded' : `${pkr(paidSalaries)} paid · ${state.salaries.pending.length} pending`)}
+    </div>
+    <div class="dashboard-grid">
+      ${incomeAndCosts(income, expenses, salaries)}
+      <section class="card balance-card">
+        <div><h2>Estimated operating balance</h2><strong>${pkr(balance)}</strong><p>Income less office expenses and estimated salaries</p></div>
+        <div class="balance-card-footer"><div><span>Bank balance at month-end</span>
+          <b>${state.bank.balance === null ? 'Opening balance needed' : paisa(state.bank.balance)}</b></div>
+          <a href="#bank">Open bank account</a></div>
+      </section>
+    </div>
+    <div class="breakdown-grid">
+      ${breakdown('Expenses by payer', state.payers.map(payer => [accountName(payer), payerTotals.get(payer) ?? 0]))}
       ${breakdown('Income by project or stakeholder', [...totals(state.income, 'name')])}
     </div><p class="footnote">The salary estimate combines recorded net payouts with full salaries for eligible employees still pending.</p>`;
 }
-function table(columns, rows, empty) {
-  return rows.length
-    ? `<div class="card table-wrap" tabindex="0" role="region" aria-label="Records"><table><thead><tr>${columns.map(c => `<th scope="col">${c}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-    : `<div class="card empty"><p>${empty}</p></div>`;
+function table(columns, rows, empty, search) {
+  if (!rows.length) return `<div class="card empty"><span class="empty-mark" aria-hidden="true"></span><p>${empty}</p></div>`;
+  const markedRows = rows.map(row => {
+    let index = 0;
+    return row.replace('<tr>', '<tr role="row">').replace(/<td([^>]*)>/g, (_, attrs) => `<td role="cell" data-label="${escape(columns[index++])}"${attrs}>`);
+  });
+  return `<section class="card record-list" aria-label="${search?.title ?? 'Records'}">
+    ${search ? `<div class="table-toolbar"><h2>${search.title}</h2>
+      <div class="search-box"><label class="sr-only" for="record-search">${search.label}</label><input type="search" id="record-search" data-record-search placeholder="${search.label}"></div>
+      <span class="record-count" data-record-count role="status">${rows.length} ${rows.length === 1 ? 'record' : 'records'}</span></div>` : ''}
+    <div class="table-wrap record-table" tabindex="0" role="region" aria-label="${search?.title ?? 'Record details'}">
+      <table role="table"><thead role="rowgroup"><tr role="row">${columns.map(c => `<th scope="col" role="columnheader">${c}</th>`).join('')}</tr></thead>
+      <tbody role="rowgroup">${markedRows.join('')}</tbody></table>
+    </div>
+    ${search ? '<p class="empty search-empty" data-search-empty hidden>No records match your search.</p>' : ''}
+  </section>`;
 }
+view.addEventListener('input', event => {
+  if (!event.target.matches('[data-record-search]')) return;
+  const terms = event.target.value.toLowerCase().trim().split(/\s+/);
+  const list = event.target.closest('.record-list');
+  let count = 0;
+  for (const row of list.querySelectorAll('tbody tr')) {
+    const text = [...row.querySelectorAll('td:not([data-label="Action"], [data-label="Actions"])')].map(cell => cell.textContent).join(' ').toLowerCase();
+    row.hidden = !terms.every(term => text.includes(term));
+    if (!row.hidden) count++;
+  }
+  list.querySelector('[data-record-count]').textContent = `${count} ${count === 1 ? 'record' : 'records'}`;
+  list.querySelector('[data-search-empty]').hidden = count > 0;
+});
 const actionsFor = (type, id) => `<div class="row-actions">${button(`${type}:edit:${id}`, 'Edit', true)}${button(`${type}:delete:${id}`, 'Delete', true)}</div>`;
 function employees() {
-  return header('Employees', `${state.employees.length} employee records · Active and inactive`, button('employees:new', 'Add employee')) +
+  const active = state.employees.filter(employee => employee.status === 'Active').length;
+  return header('Employees', `${active} active · ${state.employees.length - active} inactive`, button('employees:new', 'Add employee')) +
     table(['Employee', 'Status', 'Monthly salary', 'Loan remaining', 'Join date', 'Leave quota', 'Documents', 'Actions'],
       state.employees.map(e => `<tr><td><div class="person">${e.photo
         ? `<img src="/api/employees/${e.id}/photo" alt="" width="38" height="38" loading="lazy">`
         : `<span class="initials" aria-hidden="true">${escape(e.firstName[0] + e.lastName[0])}</span>`}<strong>${escape(e.firstName + ' ' + e.lastName)}</strong></div></td>
         <td><span class="status ${e.status.toLowerCase()}">${e.status}</span></td><td>${pkr(e.salary)}</td><td>${pkr(e.loanRemaining ?? 0)}</td><td>${e.joinDate}</td><td>${e.leaveQuota} days</td>
         <td class="files">${documentTypes.slice(1).filter(([key]) => e[key]).map(([key, label]) => `<a href="/api/employees/${e.id}/${key}" target="_blank" rel="noopener">${label}</a>`).join('') || 'None'}</td>
-        <td>${actionsFor('employees', e.id)}</td></tr>`), 'No employee records yet.');
+        <td>${actionsFor('employees', e.id)}</td></tr>`), 'No employee records yet.', { title: 'Employee directory', label: 'Search employees' });
 }
 function ledger(type) {
   const expense = type === 'expenses';
@@ -142,7 +194,7 @@ function ledger(type) {
     `<div class="ledger">${table(columns,
       rows.map(row => `<tr><td>${row.date}</td><td><strong>${escape(expense ? row.category : row.name)}</strong></td>
         ${expense ? `<td>${escape(accountName(row.payer))}</td>` : `<td>${escape(accountName(row.recipient))}</td>`}<td>${escape(row.description || '—')}</td><td>${pkr(row.amount)}</td>${isAdmin ? `<td>${actionsFor(type, row.id)}</td>` : ''}</tr>`),
-      `No ${title.toLowerCase()} recorded for this month.`)}${summary}</div>`;
+      `No ${title.toLowerCase()} recorded for this month.`, { title: `${title} ledger`, label: `Search ${title.toLowerCase()}` })}${summary}</div>`;
 }
 function bankPage() {
   const { bank, settlement } = state;
@@ -163,7 +215,7 @@ function bankPage() {
       ? button(`bank:transfer:${row.partner}`, row.due < 0 ? 'Record deposit' : 'Record payout', true)
       : '';
     return `<article class="card breakdown">
-      <h2>${accountName(row.partner)}</h2>
+      <h3>${accountName(row.partner)}</h3>
       <dl><div><dt>Equal share</dt><dd>${paisa(settlement.equalShare)}</dd></div>
       <div><dt>Expenses paid personally</dt><dd>+${paisa(row.reimbursable)}</dd></div>
       <div><dt>Income already held</dt><dd>−${paisa(row.held)}</dd></div>
@@ -173,14 +225,14 @@ function bankPage() {
   return header('Bank Account', `Qualitx bank ledger · ${escape(monthLabel())}`,
     button('bank:opening', bank.opening ? 'Edit initial balance' : 'Set initial balance', true)) +
     `<div class="breakdown-grid bank-summary">
-      <article class="card metric"><h2>Available balance through month-end</h2><strong>${bank.balance === null ? 'Unavailable' : paisa(bank.balance)}</strong>
-        <p>${opening}</p>${bank.balance !== null && pending ? `<p>After pending salaries ${paisa(bank.balance - pending * 100)}</p>` : ''}</article>
+      <article class="card metric bank-balance"><h2>Available balance through month-end</h2><strong>${bank.balance === null ? 'Unavailable' : paisa(bank.balance)}</strong>
+        <p>${opening}</p>${bank.balance !== null && pending ? `<p class="bank-after">After pending salaries <b>${paisa(bank.balance - pending * 100)}</b></p>` : ''}</article>
       <article class="card metric"><h2>Employee salaries</h2><p>${payrollNote}</p>${payrollAction}</article>
     </div>
     <section class="bank-section" aria-labelledby="settlement-title">
       <h2 id="settlement-title">Monthly settlement</h2>
       <div class="breakdown-grid">
-        <article class="card breakdown"><h2>Income allocation</h2>
+        <article class="card breakdown"><h3>Income allocation</h3>
           <dl><div><dt>Total monthly income</dt><dd>${paisa(settlement.totalIncome)}</dd></div>
           <div><dt>Donation (${settlement.donationPercent ?? 5}%)</dt><dd>−${paisa(settlement.donation)}</dd></div>
           <div><dt>Employee salary budget</dt><dd>−${paisa(settlement.salaryReserve)}</dd></div>
@@ -253,13 +305,15 @@ function salaryPage() {
   const note = legacy
     ? 'This month has a recorded payroll total. To replace it with individual payments, first reverse that entry in the Bank Account tab.'
     : !state.bank.opening ? 'Set an initial balance in the Bank Account tab before recording a payment.' : '';
-  const heading = header('Salary Payout', `${escape(monthLabel())} · ${pkr(paidTotal)} recorded`) +
+  const heading = header('Salary Payout', escape(monthLabel())) +
+    `<div class="payroll-summary card" aria-label="Payroll summary"><div><span>Paid this month</span><strong>${pkr(paidTotal)}</strong></div>
+      <div><span>Individual payments</span><strong>${paid.length}</strong></div><div><span>Pending employees</span><strong>${legacy ? '—' : pending.length}</strong></div></div>` +
     (note ? `<p class="salary-note">${note} <a href="#bank">Bank Account</a></p>` : '');
   if (!rows.length) return heading + '<div class="card empty"><p>No active employees or recorded salary payments for this month.</p></div>';
 
   return heading + `<div class="card table-wrap salary-table" role="region" aria-label="Salary payments">
-    <table><thead><tr>${['Employee', 'Total salary', 'Bonus', 'Loan deduction', 'Loan remaining', 'Actual transferred', 'Action'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(row => {
+    <table role="table"><thead role="rowgroup"><tr role="row">${['Employee', 'Total salary', 'Bonus', 'Loan deduction', 'Loan remaining', 'Actual transferred', 'Action'].map(label => `<th scope="col" role="columnheader">${label}</th>`).join('')}</tr></thead>
+    <tbody role="rowgroup">${rows.map(row => {
       const form = 'payout-' + row.employee;
       const draft = payoutDrafts.get(month.value + ':' + row.employee);
       const values = draft && draft.revision === row.revision ? draft.values : row;
@@ -267,15 +321,15 @@ function salaryPage() {
       const loanRemaining = row.loanRemaining ?? 0;
       const available = loanRemaining + row.loan;
       const { net, remaining, error } = payoutPreview(values, available);
-      return `<tr data-payout-row data-available-loan="${available}">
-        <td><strong>${escape(row.name)}</strong><small>${row.date ? 'Paid · ' + row.date : legacy ? 'Covered by monthly payroll' : 'Pending'}</small>
+      return `<tr role="row" data-payout-row data-available-loan="${available}">
+        <td role="cell"><strong>${escape(row.name)}</strong><small>${row.date ? `<span class="status active">Paid</span> ${row.date}` : legacy ? 'Covered by monthly payroll' : '<span class="status pending">Pending</span>'}</small>
           ${row.loanAmount ? `<small>Total loan issued ${pkr(row.loanAmount)}</small>` : ''}</td>
-        ${salaryFields.map(([key, label]) => `<td data-label="${label}">${locked
+        ${salaryFields.map(([key, label]) => `<td role="cell" data-label="${label}">${locked
           ? pkr(values[key])
           : `<input form="${form}" type="number" name="${key}" inputmode="numeric" min="0" max="1000000000000" step="1" required aria-label="${label} for ${escape(row.name)}" value="${escape(values[key])}">`}</td>`).join('')}
-        <td data-label="Loan remaining"><output form="${form}" data-loan-balance>${locked ? pkr(loanRemaining) : error ? '—' : pkr(remaining)}</output></td>
-        <td data-label="Actual transferred"><output form="${form}" data-net>${locked ? '—' : error ? '—' : pkr(net)}</output></td>
-        <td><form id="${form}" data-payout="${row.employee}">
+        <td role="cell" data-label="Loan remaining"><output form="${form}" data-loan-balance>${locked ? pkr(loanRemaining) : error ? '—' : pkr(remaining)}</output></td>
+        <td role="cell" data-label="Actual transferred"><output form="${form}" data-net>${locked ? '—' : error ? '—' : pkr(net)}</output></td>
+        <td role="cell"><form id="${form}" data-payout="${row.employee}">
           <button type="submit"${row.date ? ' class="quiet"' : ''}${locked || !row.date && !state.bank.opening ? ' disabled' : ''}>${row.date ? 'Save correction' : 'Pay'}</button>
         </form></td>
       </tr>`;
@@ -344,7 +398,7 @@ function usersPage() {
       return `<tr><td><strong>${escape(account.name)}</strong></td><td>${escape(account.username)}</td>
         <td>${roleLabel(account.role)}</td><td><span class="status ${account.active ? 'active' : ''}">${status}</span></td>
         <td>${action}</td></tr>`;
-    }), 'No ERP accounts yet.');
+    }), 'No ERP accounts yet.', { title: 'Account directory', label: 'Search users' });
 }
 function userEditor(action, id) {
   if (action === 'new') {
@@ -380,6 +434,7 @@ function render() {
     if (link.hash === '#' + current) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  for (const group of document.querySelectorAll('.nav-group')) group.hidden = !group.querySelector('a:not([hidden])');
   const pagesByName = { overview, employees, salary: salaryPage, bank: bankPage, users: usersPage };
   view.innerHTML = ledgerViews.includes(current) ? ledger(current) : pagesByName[current]();
 }
@@ -520,6 +575,22 @@ editor.addEventListener('submit', async event => {
 });
 for (const id of ['cancel','cancel-top']) document.querySelector('#' + id).onclick = () => { if (!busy) dialog.close(); };
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+const workspaceMenu = document.querySelector('#workspace-menu');
+const workspaceNav = document.querySelector('#workspace-nav');
+function setWorkspaceMenu(expanded) {
+  workspaceMenu.setAttribute('aria-expanded', String(expanded));
+  workspaceNav.classList.toggle('menu-open', expanded);
+}
+workspaceMenu.addEventListener('click', () => setWorkspaceMenu(workspaceMenu.getAttribute('aria-expanded') !== 'true'));
+workspaceNav.addEventListener('click', event => {
+  if (event.target.closest('a')) setWorkspaceMenu(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && workspaceMenu.getAttribute('aria-expanded') === 'true') {
+    setWorkspaceMenu(false);
+    workspaceMenu.focus();
+  }
+});
 window.addEventListener('hashchange', () => { message(''); render(); });
 month.addEventListener('change', () => {
   if (!month.validity.valid || !month.value) {
