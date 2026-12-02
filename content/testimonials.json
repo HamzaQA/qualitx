@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Tani Kalweit",
+    "role": "Lead Developer",
+    "quote": "I have been very impressed with your work the last couple of months. Your work is always done on time and you have found a couple of critical issues before preventing us from having new production errors. I also appreciate that you are available to run test cases other times throughout the week when we have needed additional testing. I look forward to continuing work with you.",
+    "initials": "TK"
+  },
+  {
+    "name": "Lucas Radke",
+    "role": "Product Manager",
+    "quote": "We worked together with Abdul / Qualitx now multiple times in the past to test our machine learning algorithms and we couldn't be happier with the results. They delivered not only fast but in a fantastic quality helping us to test and proof our algorithm.",
+    "initials": "LR"
+  },
+  {
+    "name": "Adam",
+    "role": "Project Manager",
+    "quote": "I have recently had a chance to work with Qualitx. Initially, our contract was for 3 months but later after seeing their skill in regards to Manual testing and automated testing, I have decided to work with them full time. They are now working with us for over a year The Resources provided to me are good, understandable and understand the urgency in terms of completion of work.",
+    "initials": "A"
+  }
+]
