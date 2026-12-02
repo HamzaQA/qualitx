@@ -37,6 +37,7 @@ async function api(path, method = 'GET', body) {
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   });
   const data = await response.json();
+  if (response.status === 401) location.replace('/login' + location.hash);
   if (!response.ok) throw new Error(data.error || 'Unable to complete the request.');
   return data;
 }
@@ -480,3 +481,18 @@ month.addEventListener('change', () => {
   refresh().catch(() => {});
 });
 refresh().catch(() => {});
+
+const signOut = document.querySelector('#sign-out');
+signOut.addEventListener('click', async () => {
+  signOut.disabled = true;
+  try {
+    await api('logout', 'POST', {});
+    location.replace('/login');
+  } catch (error) {
+    message(error.message, true);
+    signOut.disabled = false;
+  }
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) refresh().catch(() => {});
+});

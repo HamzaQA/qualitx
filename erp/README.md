@@ -4,11 +4,11 @@ The ERP runs as a separate Node.js 22+ application from this directory. The webs
 
 ## Local preview
 
-From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment.
+From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment. Sign in with username `admin` and sample password `QualitxDemo!2026`. You can override the sample password with `ERP_ADMIN_PASSWORD`.
 
 ## Private deployment
 
-Run `node erp/server.mjs` as a dedicated service on a persistent host. Use a reverse proxy on the same host to terminate HTTPS for `erp.qualitxinc.com` and forward it to the loopback port. Put the ERP behind your organization's access controls or apply login rate limiting at the proxy. The app uses HTTP Basic authentication with username `admin`.
+Run `node erp/server.mjs` as a dedicated service on a persistent host. Use a reverse proxy on the same host to terminate HTTPS for `erp.qualitxinc.com` and forward it to the loopback port. Put the ERP behind your organization's access controls or apply login rate limiting at the proxy. Sign in as `admin` with the configured password. Sessions expire after eight hours or when the server restarts. The sample password is available only in local demo mode.
 
 Provide these settings through the host's secret and environment configuration:
 
@@ -16,7 +16,7 @@ Provide these settings through the host's secret and environment configuration:
 | --- | --- |
 | `ERP_ORIGIN` | The full HTTPS origin, for example `https://erp.qualitxinc.com` |
 | `ERP_PORT` | Loopback listening port. Defaults to `4174`. |
-| `ERP_ADMIN_PASSWORD` | A strong, unique password with at least 16 characters |
+| `ERP_ADMIN_PASSWORD` | A strong, unique password with 16–512 characters |
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `ERP_DATA_DIR` | Directory on a persistent volume restricted to the service account |
 

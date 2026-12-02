@@ -7,12 +7,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { bankRecipient, monthlySettlement, partners } from './accounting.mjs';
 
 const demo = process.argv.includes('--demo');
-const password = process.env.ERP_ADMIN_PASSWORD;
+const password = process.env.ERP_ADMIN_PASSWORD ?? (demo ? 'QualitxDemo!2026' : undefined);
 const secret = process.env.ERP_DOCUMENT_KEY;
 const port = Number(process.env.ERP_PORT || 4174);
 const origin = process.env.ERP_ORIGIN || `http://127.0.0.1:${port}`;
-if (!demo && (!password || password.length < 16 || !/^[a-f0-9]{64}$/i.test(secret ?? ''))) {
-  throw new Error('Set ERP_ADMIN_PASSWORD (16+ characters) and ERP_DOCUMENT_KEY (64 hex characters).');
+const originURL = new URL(origin);
+const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(originURL.hostname);
+if (demo && !loopback) throw new Error('Demo mode is only available on localhost.');
+if (!loopback && originURL.protocol !== 'https:') throw new Error('Use an HTTPS origin for private deployment.');
+if (!password || password.length < 16 || password.length > 512 || (!demo && !/^[a-f0-9]{64}$/i.test(secret ?? ''))) {
+  throw new Error('Set ERP_ADMIN_PASSWORD (16–512 characters) and ERP_DOCUMENT_KEY (64 hex characters for private mode).');
 }
 const key = demo ? null : Buffer.from(secret, 'hex');
 const directory = process.env.ERP_DATA_DIR || fileURLToPath(new URL('./.data/', import.meta.url));
@@ -81,9 +85,54 @@ const categories = [
 ];
 const kinds = ['photo', 'cnicFront', 'cnicBack'];
 const digest = value => createHash('sha256').update(value).digest();
-const expectedAuth = demo ? null : digest('Basic ' + Buffer.from('admin:' + password).toString('base64'));
+const expectedCredentials = digest(JSON.stringify(['admin', password]));
+const secureCookie = originURL.protocol === 'https:';
+const cookieName = secureCookie ? '__Host-qualitx_erp' : `qualitx_erp_${port}`;
+const sessionMaxAge = 8 * 60 * 60;
+const sessions = new Map();
+const loginWindow = 15 * 60 * 1000;
+const loginFailures = new Map();
+const publicAssets = new Set(['/login', '/login.js', '/style.css', '/qualitx-mark.png']);
+
+function sessionToken(request) {
+  const prefix = cookieName + '=';
+  const token = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(prefix))?.slice(prefix.length);
+  if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const expires = sessions.get(token);
+  if (expires > Date.now()) return token;
+  sessions.delete(token);
+  return null;
+}
+function setSessionCookie(response, token, maxAge) {
+  response.setHeader('Set-Cookie', `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Strict${secureCookie ? '; Secure' : ''}`);
+}
+function signIn(request, response, credentials) {
+  const now = Date.now();
+  const peer = request.socket.remoteAddress;
+  const failures = (loginFailures.get(peer) ?? []).filter(time => now - time < loginWindow);
+  if (failures.length >= 10) {
+    response.setHeader('Retry-After', String(Math.ceil((failures[0] + loginWindow - now) / 1000)));
+    throw new RequestError('Too many sign-in attempts. Try again later.', 429);
+  }
+  const supplied = digest(JSON.stringify([credentials.username, credentials.password]));
+  if (!timingSafeEqual(supplied, expectedCredentials)) {
+    loginFailures.set(peer, [...failures, now]);
+    throw new RequestError('Incorrect username or password.', 401);
+  }
+  loginFailures.delete(peer);
+  sessions.delete(sessionToken(request));
+  for (const [token, expires] of sessions) {
+    if (expires <= now) sessions.delete(token);
+  }
+  if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
+  const token = randomBytes(32).toString('base64url');
+  sessions.set(token, now + sessionMaxAge * 1000);
+  setSessionCookie(response, token, sessionMaxAge);
+}
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/login': ['login.html', 'text/html; charset=utf-8'],
+  '/login.js': ['login.js', 'application/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/qualitx-mark.png': ['qualitx-mark.png', 'image/png'],
   '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
@@ -111,7 +160,7 @@ function choice(value, list, label) {
   if (!list.includes(value)) throw new RequestError(`Choose a valid ${label}.`);
   return value;
 }
-async function jsonBody(request) {
+async function jsonBody(request, maximumBytes = 21_000_000) {
   if (request.headers.origin && request.headers.origin !== origin) throw new RequestError('Origin mismatch.', 403);
   if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError('Origin mismatch.', 403);
   if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new RequestError('Expected JSON.', 415);
@@ -119,7 +168,7 @@ async function jsonBody(request) {
   const chunks = [];
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > 21_000_000) throw new RequestError('Upload is too large.', 413);
+    if (bytes > maximumBytes) throw new RequestError('Upload is too large.', 413);
     chunks.push(chunk);
   }
   let parsed;
@@ -325,13 +374,29 @@ createServer(async (request, response) => {
     response.end(JSON.stringify(value));
   };
   try {
-    if (!demo && !timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuth)) {
-      response.setHeader('WWW-Authenticate', 'Basic realm="Qualitx ERP", charset="UTF-8"');
-      return send(401, { error: 'Admin sign-in required.' });
-    }
+    if (demo && request.headers.host !== originURL.host) throw new RequestError('Open the ERP using its localhost address.', 400);
     const url = new URL(request.url, origin);
     const method = request.method;
     const path = url.pathname;
+    const token = sessionToken(request);
+    if (method === 'POST' && path === '/api/login') {
+      const body = await jsonBody(request, 4096);
+      signIn(request, response, body);
+      return send(200, { signedIn: true });
+    }
+    if (method === 'POST' && path === '/api/logout') {
+      await jsonBody(request, 4096);
+      if (token) sessions.delete(token);
+      setSessionCookie(response, '', 0);
+      return send(200, { signedOut: true });
+    }
+    if (method === 'GET' && ((path === '/' && !token) || (path === '/login' && token))) {
+      response.writeHead(302, { Location: token ? '/' : '/login' });
+      return response.end();
+    }
+    if (!token && !(method === 'GET' && publicAssets.has(path))) {
+      return send(401, { error: 'Admin sign-in required.' });
+    }
     if (method === 'GET' && Object.hasOwn(assets, path)) {
       const [file, mime] = assets[path];
       response.writeHead(200, { 'Content-Type': mime });
