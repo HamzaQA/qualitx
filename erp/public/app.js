@@ -12,16 +12,18 @@ const isoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karach
 const pkr = value => `PKR ${currency.format(value)}`;
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const sum = rows => rows.reduce((total, row) => total + row.amount, 0);
-const tableNames = ['overview', 'employees', 'expenses', 'income', 'bank'];
+const tableNames = ['overview', 'employees', 'salary', 'expenses', 'income', 'bank'];
 const accountName = value => ({ Qualitx: 'Qualitx bank account', Hamza: 'Hamza Majid', 'Abdul Rehman': 'Abdul Rehman' })[value];
 const bankCurrency = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const paisa = value => `PKR ${bankCurrency.format(value / 100)}`;
 const toPaisa = value => Math.round(Number(value) * 100);
 const documentTypes = [['photo', 'Employee photo'], ['cnicFront', 'CNIC front'], ['cnicBack', 'CNIC back']];
 let state;
+let loadedMonth;
 let save;
 let loading = 0;
 let busy = false;
+const payoutDrafts = new Map();
 
 month.value = isoToday().slice(0, 7);
 let selectedMonth = month.value;
@@ -45,10 +47,16 @@ function message(text, error = false) {
 }
 async function refresh() {
   const request = ++loading;
+  const requestedMonth = month.value;
+  if (loadedMonth !== requestedMonth) {
+    state = undefined;
+    view.innerHTML = '<p>Loading workspace…</p>';
+  }
   try {
-    const result = await api('state?month=' + encodeURIComponent(month.value));
+    const result = await api('state?month=' + encodeURIComponent(requestedMonth));
     if (request !== loading) return;
     state = result;
+    loadedMonth = requestedMonth;
     document.querySelector('#mode').hidden = !state.demo;
     render();
   } catch (error) {
@@ -79,20 +87,20 @@ function breakdown(title, pairs) {
     : '<p class="muted">No entries for this month.</p>'}</section>`;
 }
 function overview() {
-  const active = state.employees.filter(e => e.status === 'Active' && e.joinDate.slice(0, 7) <= month.value);
-  const salaries = state.bank.payroll?.amount ?? active.reduce((total, employee) => total + employee.salary, 0);
+  const paidSalaries = state.salaries.paid.reduce((total, row) => total + row.transferred, 0);
+  const salaries = state.bank.payroll?.amount ?? (paidSalaries + state.bank.pendingPayroll.amount);
   const expenses = sum(state.expenses);
   const income = sum(state.income);
   const payerTotals = totals(state.expenses, 'payer');
   return header('Overview', `Monthly finances for ${escape(monthLabel())} · All amounts in PKR`, button('budget', 'Edit monthly budgets', true)) +
     `<div class="metric-grid">
-      ${budgetCard('Salary estimate', salaries, state.budget.salary, state.bank.payroll ? 'Payroll recorded' : `${active.length} active ${active.length === 1 ? 'employee' : 'employees'} joined by month end`)}
+      ${budgetCard('Salary estimate', salaries, state.budget.salary, state.bank.payroll ? 'Payroll recorded' : `${pkr(paidSalaries)} paid · ${state.salaries.pending.length} pending`)}
       ${budgetCard('Office expenses', expenses, state.budget.office, `${state.expenses.length} recorded ${state.expenses.length === 1 ? 'expense' : 'expenses'}`)}
       <article class="card metric"><h2>Monthly income</h2><strong>${pkr(income)}</strong><p>Estimated balance after expenses and salaries</p><div class="budget-line"><b class="${income - expenses - salaries < 0 ? 'over' : ''}">${pkr(income - expenses - salaries)}</b></div></article>
     </div><div class="breakdown-grid">
       ${breakdown('Expenses by payer', state.payers.map(payer => [payer, payerTotals.get(payer) ?? 0]))}
       ${breakdown('Income by project or stakeholder', [...totals(state.income, 'name')])}
-    </div><p class="footnote">Salary estimates use current employee status and full monthly salaries. They do not represent historical payroll payments.</p>`;
+    </div><p class="footnote">The salary estimate combines recorded net payouts with full salaries for eligible employees still pending.</p>`;
 }
 function table(columns, rows, empty) {
   return rows.length
@@ -133,12 +141,13 @@ function bankPage() {
   const opening = bank.opening
     ? `${paisa(bank.opening.amount)} on ${bank.opening.date}`
     : 'Set the starting amount and date to track your bank balance.';
+  const paid = state.salaries.paid.reduce((total, row) => total + row.transferred, 0);
   const payrollNote = bank.payroll
     ? `Payroll of ${pkr(bank.payroll.amount)} was recorded on ${bank.payroll.date}.`
-    : pending ? `Estimated payroll is ${pkr(pending)} for this month.` : 'No payroll is due for this month.';
+    : `${pkr(paid)} recorded for this payroll month · ${state.salaries.pending.length} pending`;
   const payrollAction = bank.payroll
     ? button('bank:undo-payroll', 'Reverse payroll entry', true)
-    : bank.opening && pending ? button('bank:payroll', 'Record salary payment', true) : '';
+    : '<a class="quiet-link" href="#salary">Open Salary Payout</a>';
   const settlementRows = settlement.partners.map(row => {
     const title = row.due < 0 ? 'Deposit to Qualitx' : row.due > 0 ? 'Pay out from Qualitx' : 'Settled';
     const action = bank.opening && row.due
@@ -198,12 +207,6 @@ function bankEditor(action, id) {
       await api('bank/opening', 'PUT', { date: data.get('date'), amount: toPaisa(data.get('amount')) });
       return 'Initial balance saved.';
     });
-  } else if (action === 'payroll') {
-    openEditor('Record salary payment', `<p>Record ${pkr(bank.pendingPayroll.amount)} in salary payments for ${escape(monthLabel())}. This amount will be deducted from the Qualitx bank account.</p>` +
-      input('date', 'Payment date', isoToday() < reportingMonth + '-01' ? entryDate() : isoToday(), 'date'), async data => {
-      await api('bank/payroll', 'POST', { month: reportingMonth, date: data.get('date') });
-      return 'Salary payment recorded.';
-    }, 'Record payment');
   } else if (action === 'transfer') {
     const row = state.settlement.partners.find(partner => partner.partner === id);
     const direction = row.due < 0 ? 'deposit' : 'payout';
@@ -223,6 +226,96 @@ function bankEditor(action, id) {
   }
 }
 
+const salaryFields = [['salary', 'Total salary'], ['bonus', 'Bonus'], ['loan', 'Loan deduction']];
+const salaryNet = values => Number(values.salary) + Number(values.bonus) - Number(values.loan);
+function salaryPage() {
+  const { legacy, paid, pending } = state.salaries;
+  const rows = [
+    ...pending.map(row => ({ ...row, employee: row.id, bonus: 0, loan: 0 })),
+    ...paid,
+  ];
+  const paidTotal = legacy?.amount ?? paid.reduce((total, row) => total + row.transferred, 0);
+  const note = legacy
+    ? 'This month has a recorded payroll total. To replace it with individual payments, first reverse that entry in the Bank Account tab.'
+    : !state.bank.opening ? 'Set an initial balance in the Bank Account tab before recording a payment.' : '';
+  const heading = header('Salary Payout', `${escape(monthLabel())} · ${pkr(paidTotal)} recorded`) +
+    (note ? `<p class="salary-note">${note} <a href="#bank">Bank Account</a></p>` : '');
+  if (!rows.length) return heading + '<div class="card empty"><p>No active employees or recorded salary payments for this month.</p></div>';
+
+  return heading + `<div class="card table-wrap salary-table" role="region" aria-label="Salary payments">
+    <table><thead><tr>${['Employee', 'Total salary', 'Bonus', 'Loan deduction', 'Actual transferred', 'Action'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(row => {
+      const form = 'payout-' + row.employee;
+      const draft = payoutDrafts.get(month.value + ':' + row.employee);
+      const values = draft && draft.revision === row.revision ? draft.values : row;
+      const locked = Boolean(legacy);
+      const net = salaryNet(values);
+      return `<tr data-payout-row>
+        <td><strong>${escape(row.name)}</strong><small>${row.date ? 'Paid · ' + row.date : legacy ? 'Covered by monthly payroll' : 'Pending'}</small></td>
+        ${salaryFields.map(([key, label]) => `<td data-label="${label}">${locked
+          ? pkr(values[key])
+          : `<input form="${form}" type="number" name="${key}" inputmode="numeric" min="0" max="1000000000000" step="1" required aria-label="${label} for ${escape(row.name)}" value="${escape(values[key])}">`}</td>`).join('')}
+        <td data-label="Actual transferred"><output form="${form}" data-net>${locked ? '—' : net < 0 ? 'Invalid deduction' : pkr(net)}</output></td>
+        <td><form id="${form}" data-payout="${row.employee}">
+          <button type="submit"${row.date ? ' class="quiet"' : ''}${locked || !row.date && !state.bank.opening ? ' disabled' : ''}>${row.date ? 'Save correction' : 'Pay'}</button>
+        </form></td>
+      </tr>`;
+    }).join('')}</tbody></table>
+  </div><p class="footnote">Actual transferred is total salary plus bonus minus loan deduction. Pay records a bank deduction for the transfer you made.</p>`;
+}
+
+function payoutValues(form) {
+  return Object.fromEntries(salaryFields.map(([field]) => [field, Number(form.elements.namedItem(field).value)]));
+}
+
+view.addEventListener('input', event => {
+  const form = event.target.form;
+  if (!form?.dataset.payout) return;
+  const row = form.closest('[data-payout-row]');
+  const values = payoutValues(form);
+  const net = salaryNet(values);
+  const loan = form.elements.namedItem('loan');
+  loan.setCustomValidity(net < 0 ? 'Loan deduction cannot exceed salary plus bonus.' : '');
+  row.querySelector('[data-net]').textContent = net < 0 ? 'Invalid deduction' : pkr(net);
+  const employee = Number(form.dataset.payout);
+  const revision = state.salaries.paid.find(payment => payment.employee === employee)?.revision;
+  payoutDrafts.set(month.value + ':' + employee, {
+    revision,
+    values: Object.fromEntries(salaryFields.map(([field]) => [field, form.elements.namedItem(field).value])),
+  });
+});
+
+view.addEventListener('submit', event => {
+  const form = event.target;
+  if (!form.dataset.payout || !state) return;
+  event.preventDefault();
+  const employee = Number(form.dataset.payout);
+  const previous = state.salaries.paid.find(row => row.employee === employee);
+  const payee = previous ?? state.salaries.pending.find(row => row.id === employee);
+  const reportingMonth = month.value;
+  const values = payoutValues(form);
+  const net = salaryNet(values);
+  if (net < 0) {
+    const loan = form.elements.namedItem('loan');
+    loan.setCustomValidity('Loan deduction cannot exceed salary plus bonus.');
+    loan.reportValidity();
+    return;
+  }
+  const earliest = [reportingMonth + '-01', state.bank.opening?.date ?? ''].sort().at(-1);
+  const paymentDate = [isoToday(), earliest].sort().at(-1);
+  const title = previous ? 'Correct salary payment' : 'Record salary payment';
+  const detail = previous
+    ? `<p>Change the recorded transfer for ${escape(payee.name)} from ${pkr(previous.transferred)} to ${pkr(net)}. The original bank deduction will be updated.</p>`
+    : `<p>Record a ${pkr(net)} salary payment to ${escape(payee.name)} and deduct it from the Qualitx bank ledger.</p>` +
+      input('date', 'Payment date', paymentDate, 'date', `required min="${earliest}"`);
+  openEditor(title, detail, async data => {
+    await api(`salary-payouts/${reportingMonth}/${employee}`, previous ? 'PUT' : 'POST',
+      previous ? { ...values, revision: previous.revision } : { ...values, date: data.get('date') });
+    payoutDrafts.delete(reportingMonth + ':' + employee);
+    return previous ? 'Salary payment and bank deduction corrected.' : 'Salary payment recorded.';
+  }, previous ? 'Save correction' : 'Confirm payment');
+});
+
 function render() {
   const current = currentView();
   for (const link of document.querySelectorAll('nav a')) {
@@ -230,7 +323,7 @@ function render() {
     else link.removeAttribute('aria-current');
   }
   if (!state) return;
-  view.innerHTML = current === 'overview' ? overview() : current === 'employees' ? employees() : current === 'bank' ? bankPage() : ledger(current);
+  view.innerHTML = current === 'overview' ? overview() : current === 'employees' ? employees() : current === 'bank' ? bankPage() : current === 'salary' ? salaryPage() : ledger(current);
 }
 function input(name, label, value = '', type = 'text', attributes = 'required') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${attributes}></label>`;

@@ -176,3 +176,48 @@ dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); }
 @media (max-width: 560px) {
   .bank-section .breakdown-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.quiet-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 14px;
+  padding: 8px 14px;
+  border: 1px solid #d7dbe2;
+  border-radius: 8px;
+  color: #333844;
+  font-weight: 650;
+  text-decoration: none;
+}
+.quiet-link:hover { background: #f0f1f5; }
+.salary-note {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid #efd5b5;
+  border-radius: 8px;
+  background: #fff4e4;
+}
+.salary-table td:first-child { white-space: normal; }
+.salary-table td small { display: block; margin-top: 3px; color: var(--muted); white-space: nowrap; }
+.salary-table input {
+  width: 100%;
+  min-width: 5.5rem;
+  min-height: 44px;
+  padding: 7px 8px;
+  border: 1px solid #cdd2dc;
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: 16px;
+}
+.salary-table output { font-weight: 700; white-space: nowrap; }
+.salary-table button { white-space: nowrap; }
+
+@media (max-width: 900px) {
+  .salary-table table, .salary-table tbody { display: block; }
+  .salary-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .salary-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; border-bottom: 1px solid var(--line); }
+  .salary-table tr:last-child { border-bottom: 0; }
+  .salary-table td { padding: 6px; border: 0; }
+  .salary-table td:first-child, .salary-table td:last-child { grid-column: 1 / -1; }
+  .salary-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; color: var(--muted); }
+}

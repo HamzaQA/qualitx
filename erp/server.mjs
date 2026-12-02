@@ -28,6 +28,12 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS payroll (
     month TEXT PRIMARY KEY, date TEXT NOT NULL, amount INTEGER NOT NULL, employees INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS salary_payouts (
+    month TEXT NOT NULL, employee INTEGER NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL,
+    salary INTEGER NOT NULL CHECK(salary>=0), bonus INTEGER NOT NULL CHECK(bonus>=0),
+    loan INTEGER NOT NULL CHECK(loan>=0 AND loan<=salary+bonus), revision INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(month,employee)
+  );
   CREATE TABLE IF NOT EXISTS bank_transfers (
     id INTEGER PRIMARY KEY, date TEXT NOT NULL, month TEXT NOT NULL, partner TEXT NOT NULL, amount INTEGER NOT NULL
   );
@@ -161,7 +167,8 @@ function saveEmployee(body, id) {
       requireRow('employees', id);
       db.prepare('UPDATE employees SET firstName=?, lastName=?, salary=?, joinDate=?, leaveQuota=?, status=? WHERE id=?').run(...fields, id);
     } else {
-      id = Number(db.prepare('INSERT INTO employees(firstName,lastName,salary,joinDate,leaveQuota,status) VALUES(?,?,?,?,?,?)').run(...fields).lastInsertRowid);
+      id = db.prepare('SELECT COALESCE(MAX(id),0)+1 AS id FROM (SELECT id FROM employees UNION ALL SELECT employee AS id FROM salary_payouts)').get().id;
+      db.prepare('INSERT INTO employees(id,firstName,lastName,salary,joinDate,leaveQuota,status) VALUES(?,?,?,?,?,?,?)').run(id, ...fields);
     }
     for (const [kind, file] of files) {
       if (file === null) db.prepare('DELETE FROM documents WHERE employee=? AND kind=?').run(id, kind);
@@ -178,14 +185,53 @@ function validMonth(month) {
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new RequestError('Choose a valid month.');
   return month;
 }
-function activePayroll(month) {
-  return db.prepare("SELECT COALESCE(SUM(salary),0) AS amount, COUNT(*) AS employees FROM employees WHERE status='Active' AND substr(joinDate,1,7)<=?").get(month);
+function eligibleEmployees(month) {
+  return db.prepare("SELECT id, firstName || ' ' || lastName AS name, salary FROM employees WHERE status='Active' AND substr(joinDate,1,7)<=? ORDER BY lastName, firstName").all(month);
 }
-function bankState(month) {
+function salaryState(month) {
+  const eligible = eligibleEmployees(month);
+  const paid = db.prepare('SELECT *, salary+bonus-loan AS transferred FROM salary_payouts WHERE month=? ORDER BY name,employee').all(month);
+  const paidIds = new Set(paid.map(row => row.employee));
+  return {
+    legacy: db.prepare('SELECT * FROM payroll WHERE month=?').get(month),
+    paid,
+    pending: eligible.filter(employee => !paidIds.has(employee.id)),
+  };
+}
+function saveSalaryPayout(month, employee, body, correction) {
+  const salary = integer(body.salary, 'total salary');
+  const bonus = integer(body.bonus, 'bonus');
+  const loan = integer(body.loan, 'loan deduction', 0, salary + bonus);
+  const existing = db.prepare('SELECT * FROM salary_payouts WHERE month=? AND employee=?').get(month, employee);
+  if (correction) {
+    if (!existing) throw new RequestError('Salary payment not found.', 404);
+    if (existing.revision !== body.revision) throw new RequestError('This payment has changed. Refresh before editing it.', 409);
+    const updated = db.prepare('UPDATE salary_payouts SET salary=?,bonus=?,loan=?,revision=revision+1 WHERE month=? AND employee=? AND revision=?')
+      .run(salary, bonus, loan, month, employee, body.revision);
+    if (!updated.changes) throw new RequestError('This payment has changed. Refresh before editing it.', 409);
+    return { transferred: salary + bonus - loan };
+  }
+
+  if (existing) throw new RequestError('This salary has already been paid. Edit the existing payment to correct it.', 409);
+  if (db.prepare('SELECT 1 FROM payroll WHERE month=?').get(month)) throw new RequestError('This month has a legacy payroll entry. Reverse it before recording individual payments.', 409);
+  const payee = eligibleEmployees(month).find(row => row.id === employee);
+  if (!payee) throw new RequestError('This employee is not eligible for the selected month.', 404);
+  const paymentDate = date(body.date);
+  const opening = db.prepare('SELECT date FROM bank_opening WHERE id=1').get();
+  if (paymentDate.slice(0, 7) < month) throw new RequestError('Payment date cannot be before the salary month.');
+  if (!opening || paymentDate < opening.date) throw new RequestError('Set an opening date on or before the payment date.');
+  db.prepare('INSERT INTO salary_payouts(month,employee,name,date,salary,bonus,loan) VALUES(?,?,?,?,?,?,?)')
+    .run(month, employee, payee.name, paymentDate, salary, bonus, loan);
+  return { transferred: salary + bonus - loan };
+}
+function bankState(month, salaries) {
   const opening = db.prepare('SELECT date, amount FROM bank_opening WHERE id=1').get();
-  const payroll = db.prepare('SELECT * FROM payroll WHERE month=?').get(month);
+  const payroll = salaries.legacy;
   const transfers = db.prepare('SELECT * FROM bank_transfers WHERE month=? ORDER BY date,id').all(month);
-  const pendingPayroll = payroll ? null : activePayroll(month);
+  const pendingPayroll = payroll ? null : {
+    amount: salaries.pending.reduce((total, row) => total + row.salary, 0),
+    employees: salaries.pending.length,
+  };
   if (!opening || opening.date.slice(0, 7) > month) return { opening, payroll, transfers, pendingPayroll, balance: null, movements: [] };
 
   const movements = db.prepare(`
@@ -194,6 +240,7 @@ function bankState(month) {
       FROM income JOIN projects ON projects.id=income.project WHERE recipient='Qualitx'
     UNION ALL SELECT date, 'Expense',category,-amount*100 FROM expenses WHERE payer='Qualitx'
     UNION ALL SELECT date, 'Payroll',month,-amount*100 FROM payroll
+    UNION ALL SELECT date, 'Salary payout',name,-(salary+bonus-loan)*100 FROM salary_payouts
     UNION ALL SELECT date, 'Partner transfer',partner,amount FROM bank_transfers
     )
     SELECT * FROM activity WHERE date BETWEEN ? AND ? ORDER BY date DESC
@@ -206,9 +253,10 @@ function state(month) {
   const budget = db.prepare('SELECT salary,office FROM budget WHERE id=1').get();
   const expenses = db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%');
   const income = db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%');
-  const bank = bankState(month);
+  const salaries = salaryState(month);
+  const bank = bankState(month, salaries);
   return {
-    demo, categories, payers, budget, expenses, income, bank,
+    demo, categories, payers, budget, expenses, income, bank, salaries,
     settlement: monthlySettlement({ income, expenses, budget, transfers: bank.transfers }),
     employees: db.prepare(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
@@ -269,6 +317,13 @@ createServer(async (request, response) => {
       db.prepare('INSERT OR REPLACE INTO bank_opening VALUES(1,?,?)').run(date(body.date), integer(body.amount, 'initial balance', 0, 100_000_000_000_000));
       return send(200, { saved: true });
     }
+    const payout = /^\/api\/salary-payouts\/(\d{4}-\d{2})\/(\d+)$/.exec(path);
+    if (payout && (method === 'POST' || method === 'PUT')) {
+      const [, month, employee] = payout;
+      const body = await jsonBody(request);
+      const result = saveSalaryPayout(validMonth(month), integer(Number(employee), 'employee ID', 1), body, method === 'PUT');
+      return send(method === 'POST' ? 201 : 200, result);
+    }
     if (method === 'POST' && path === '/api/bank/payroll') {
       const body = await jsonBody(request);
       const month = validMonth(body.month);
@@ -276,7 +331,11 @@ createServer(async (request, response) => {
       if (paidOn.slice(0, 7) < month) throw new RequestError('Payment date cannot be before the payroll month.');
       const opening = db.prepare('SELECT date FROM bank_opening WHERE id=1').get();
       if (!opening || paidOn < opening.date) throw new RequestError('Set an opening date on or before the payment date.');
-      const payroll = activePayroll(month);
+      if (db.prepare('SELECT 1 FROM salary_payouts WHERE month=? LIMIT 1').get(month)) {
+        throw new RequestError('Individual salary payments already exist for this month.', 409);
+      }
+      const eligible = eligibleEmployees(month);
+      const payroll = { amount: eligible.reduce((total, row) => total + row.salary, 0), employees: eligible.length };
       if (!payroll.amount) throw new RequestError('There are no salaries to record for this month.');
       const result = db.prepare('INSERT OR IGNORE INTO payroll VALUES(?,?,?,?)').run(month, paidOn, payroll.amount, payroll.employees);
       if (!result.changes) throw new RequestError('Payroll is already recorded for this month.', 409);
