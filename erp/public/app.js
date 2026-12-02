@@ -164,7 +164,7 @@ function bankPage() {
       <div class="breakdown-grid">
         <article class="card breakdown"><h2>Income allocation</h2>
           <dl><div><dt>Total monthly income</dt><dd>${paisa(settlement.totalIncome)}</dd></div>
-          <div><dt>Donation (5%)</dt><dd>−${paisa(settlement.donation)}</dd></div>
+          <div><dt>Donation (${settlement.donationPercent ?? 5}%)</dt><dd>−${paisa(settlement.donation)}</dd></div>
           <div><dt>Employee salary budget</dt><dd>−${paisa(settlement.salaryReserve)}</dd></div>
           <div><dt>Office expense budget</dt><dd>−${paisa(settlement.officeReserve)}</dd></div>
           <div><dt>${settlement.remaining < 0 ? 'Budget shortfall' : 'Remaining after reserves'}</dt><dd>${paisa(Math.abs(settlement.remaining))}</dd></div>

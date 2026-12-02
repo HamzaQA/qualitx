@@ -4,13 +4,14 @@ export const partnerNames = { Hamza: 'Hamza Majid', 'Abdul Rehman': 'Abdul Rehma
 
 export function monthlySettlement({ income, expenses, budget, transfers }) {
   const totalIncome = income.reduce((total, row) => total + row.amount * 100, 0);
-  const donation = totalIncome / 20;
+  const donationPercent = 1;
+  const donation = (totalIncome / 100) * donationPercent;
   const salaryReserve = budget.salary * 100;
   const officeReserve = budget.office * 100;
   const remaining = totalIncome - donation - salaryReserve - officeReserve;
   const equalShare = Math.floor(Math.max(0, remaining) / 2);
   return {
-    totalIncome, donation, salaryReserve, officeReserve, remaining, equalShare,
+    totalIncome, donation, donationPercent, salaryReserve, officeReserve, remaining, equalShare,
     roundingReserve: Math.max(0, remaining) - equalShare * 2,
     partners: partners.map(partner => {
       const held = income.filter(row => row.recipient === partner).reduce((total, row) => total + row.amount * 100, 0);
