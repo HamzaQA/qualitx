@@ -1,0 +1,25 @@
+# Qualitx ERP
+
+The ERP runs as a separate Node.js 22+ application from this directory. The website's root Vercel project continues to build the static marketing site.
+
+## Local preview
+
+From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The demo stores records in memory and disables CNIC uploads.
+
+## Private deployment
+
+Run `node erp/server.mjs` as a dedicated service on a persistent host. Use a reverse proxy on the same host to terminate HTTPS for `erp.qualitxinc.com` and forward it to the loopback port. Put the ERP behind your organization's access controls or apply login rate limiting at the proxy. The app uses HTTP Basic authentication with username `admin`.
+
+Provide these settings through the host's secret and environment configuration:
+
+| Setting | Value |
+| --- | --- |
+| `ERP_ORIGIN` | The full HTTPS origin, for example `https://erp.qualitxinc.com` |
+| `ERP_PORT` | Loopback listening port. Defaults to `4174`. |
+| `ERP_ADMIN_PASSWORD` | A strong, unique password with at least 16 characters |
+| `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
+| `ERP_DATA_DIR` | Directory on a persistent volume restricted to the service account |
+
+Employee images are encrypted in the database with AES-256-GCM. Only authenticated administrators may fetch them. Store backups and the document key securely and separately. Back up SQLite using its online backup mechanism or with the service stopped. Retain the existing key when redeploying so the app can still read stored images.
+
+Monthly budgets are fixed recurring targets. Salary estimates use current active employee records and full monthly salaries for employees who joined by the end of the selected month. Expenses and income are grouped by entry date, and income totals sum the amounts recorded under each project or stakeholder. There are no allocation percentages or historical payroll snapshots.

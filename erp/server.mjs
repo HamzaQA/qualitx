@@ -1,0 +1,261 @@
+import { createServer } from 'node:http';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const demo = process.argv.includes('--demo');
+const password = process.env.ERP_ADMIN_PASSWORD;
+const secret = process.env.ERP_DOCUMENT_KEY;
+const origin = process.env.ERP_ORIGIN || 'http://127.0.0.1:4174';
+if (!demo && (!password || password.length < 16 || !/^[a-f0-9]{64}$/i.test(secret ?? ''))) {
+  throw new Error('Set ERP_ADMIN_PASSWORD (16+ characters) and ERP_DOCUMENT_KEY (64 hex characters).');
+}
+const key = demo ? null : Buffer.from(secret, 'hex');
+const directory = process.env.ERP_DATA_DIR || fileURLToPath(new URL('./.data/', import.meta.url));
+if (!demo) {
+  process.umask(0o077);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+}
+const db = new DatabaseSync(demo ? ':memory:' : resolve(directory, 'erp.sqlite'));
+db.exec(`
+  PRAGMA foreign_keys = ON;
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), salary INTEGER NOT NULL, office INTEGER NOT NULL);
+  INSERT OR IGNORE INTO budget VALUES(1, 0, 0);
+  CREATE TABLE IF NOT EXISTS employees (
+    id INTEGER PRIMARY KEY, firstName TEXT NOT NULL, lastName TEXT NOT NULL,
+    salary INTEGER NOT NULL, joinDate TEXT NOT NULL, leaveQuota INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('Active','Inactive'))
+  );
+  CREATE TABLE IF NOT EXISTS documents (
+    employee INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+    mime TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(employee,kind)
+  );
+  CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE);
+  CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, category TEXT NOT NULL,
+    payer TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS income (
+    id INTEGER PRIMARY KEY, date TEXT NOT NULL, project INTEGER NOT NULL REFERENCES projects(id),
+    description TEXT NOT NULL, amount INTEGER NOT NULL
+  );
+`);
+const initialProjects = ['Upwork H', 'Upwork A', 'Navigo', 'TOT', 'Xupervisor', 'Volopa', 'Upwork Z', 'WizJob'];
+if (!db.prepare('SELECT 1 FROM projects LIMIT 1').get()) {
+  for (const name of initialProjects) db.prepare('INSERT INTO projects(name) VALUES(?)').run(name);
+}
+const payers = ['Qualitx', 'Hamza', 'Abdul Rehman'];
+const categories = [
+  'Internet', 'Electricity', 'Grocery', 'Food', 'Gas', 'Commitee', 'Chairs Sale/Purchase',
+  'Team Lunch/Dinner/pool', 'New Laptop', 'Rent', 'LinkedIn Sales Nav', 'Resource Upwork Refund',
+  'Tax', 'Donation', 'STC Charges', 'Parking', 'Water', 'Misc', 'Skype number/ChatGPt',
+  'Freelancer/Gsuite', 'Abdul Upwork', 'godayy', 'PSEB', 'MailTrack', 'Rubeet Upwork', 'Ezaaz Upwork',
+];
+const kinds = ['photo', 'cnicFront', 'cnicBack'];
+const digest = value => createHash('sha256').update(value).digest();
+const expectedAuth = demo ? null : digest('Basic ' + Buffer.from('admin:' + password).toString('base64'));
+const assets = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/qualitx-mark.png': ['qualitx-mark.png', 'image/png'],
+  '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
+};
+class RequestError extends Error {
+  constructor(message, status = 400) { super(message); this.status = status; }
+}
+function string(value, label, limit, optional = false) {
+  if (typeof value !== 'string' || value.trim().length > limit || (!optional && !value.trim())) {
+    throw new RequestError(`Enter a valid ${label}.`);
+  }
+  return value.trim();
+}
+function integer(value, label, min = 0, max = 1_000_000_000_000) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new RequestError(`Enter a valid ${label}.`);
+  return value;
+}
+function date(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new RequestError('Enter a valid date.');
+  const parsed = new Date(value + 'T00:00:00Z');
+  if (!Number.isFinite(+parsed) || parsed.toISOString().slice(0, 10) !== value) throw new RequestError('Enter a valid date.');
+  return value;
+}
+function choice(value, list, label) {
+  if (!list.includes(value)) throw new RequestError(`Choose a valid ${label}.`);
+  return value;
+}
+async function jsonBody(request) {
+  if (request.headers.origin && request.headers.origin !== origin) throw new RequestError('Origin mismatch.', 403);
+  if (request.headers['sec-fetch-site'] === 'cross-site') throw new RequestError('Origin mismatch.', 403);
+  if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new RequestError('Expected JSON.', 415);
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    bytes += chunk.length;
+    if (bytes > 21_000_000) throw new RequestError('Upload is too large.', 413);
+    chunks.push(chunk);
+  }
+  let parsed;
+  try { parsed = JSON.parse(Buffer.concat(chunks)); } catch { throw new RequestError('Invalid JSON.'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new RequestError('Expected a JSON object.');
+  return parsed;
+}
+function image(value, kind) {
+  if (value === undefined || value === null) return value;
+  if (demo && kind !== 'photo') throw new RequestError('CNIC uploads are disabled in the demo.');
+  if (typeof value !== 'string') throw new RequestError('Invalid image.');
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(value);
+  if (!match) throw new RequestError('Upload a JPEG, PNG, or WebP image.');
+  const [, mime, encoded] = match;
+  const data = Buffer.from(encoded, 'base64');
+  if (!data.length || data.length > 5_000_000) throw new RequestError('Each image must be 5 MB or smaller.');
+  const matchesMime = {
+    'image/png': data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a',
+    'image/jpeg': data.subarray(0, 3).toString('hex') === 'ffd8ff',
+    'image/webp': data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP',
+  };
+  if (!matchesMime[mime]) throw new RequestError('Image contents do not match the file format.');
+  return { mime, data };
+}
+function encrypt(data, employee, kind) {
+  if (demo) return data;
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(Buffer.from(`${employee}:${kind}`));
+  const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
+  return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
+}
+function decrypt(payload, employee, kind) {
+  if (demo) return payload;
+  const bytes = Buffer.from(payload);
+  const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+  cipher.setAAD(Buffer.from(`${employee}:${kind}`));
+  cipher.setAuthTag(bytes.subarray(12, 28));
+  return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]);
+}
+function requireRow(table, id) {
+  if (!db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) throw new RequestError('Record not found.', 404);
+}
+function saveEmployee(body, id) {
+  const fields = [
+    string(body.firstName, 'first name', 80), string(body.lastName, 'last name', 80),
+    integer(body.salary, 'monthly salary'), date(body.joinDate), integer(body.leaveQuota, 'leave quota', 0, 365),
+    choice(body.status, ['Active', 'Inactive'], 'employee status'),
+  ];
+  const files = kinds.map(kind => [kind, image(body[kind], kind)]);
+  db.exec('BEGIN');
+  try {
+    if (id) {
+      requireRow('employees', id);
+      db.prepare('UPDATE employees SET firstName=?, lastName=?, salary=?, joinDate=?, leaveQuota=?, status=? WHERE id=?').run(...fields, id);
+    } else {
+      id = Number(db.prepare('INSERT INTO employees(firstName,lastName,salary,joinDate,leaveQuota,status) VALUES(?,?,?,?,?,?)').run(...fields).lastInsertRowid);
+    }
+    for (const [kind, file] of files) {
+      if (file === null) db.prepare('DELETE FROM documents WHERE employee=? AND kind=?').run(id, kind);
+      if (file) db.prepare('INSERT OR REPLACE INTO documents VALUES(?,?,?,?)').run(id, kind, file.mime, encrypt(file.data, id, kind));
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return { id };
+}
+function state(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new RequestError('Choose a valid month.');
+  return {
+    demo, categories, payers,
+    budget: db.prepare('SELECT salary,office FROM budget WHERE id=1').get(),
+    employees: db.prepare(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
+      EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
+      EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicBack') AS cnicBack
+      FROM employees e ORDER BY lastName,firstName,id`).all(),
+    projects: db.prepare('SELECT * FROM projects ORDER BY name').all(),
+    expenses: db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%'),
+    income: db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%'),
+  };
+}
+function writeLedger(table, body, id) {
+  const entryDate = date(body.date);
+  const description = string(body.description ?? '', 'description', 1000, true);
+  const amount = integer(body.amount, 'amount in PKR', 1);
+  const fields = table === 'expenses'
+    ? ['date,category,payer,description,amount', [entryDate, choice(body.category, categories, 'expense type'), choice(body.payer, payers, 'payer'), description, amount]]
+    : ['date,project,description,amount', [entryDate, integer(body.project, 'project', 1), description, amount]];
+  const [columns, values] = fields;
+  if (table === 'income') requireRow('projects', values[1]);
+  if (!id) return { id: Number(db.prepare(`INSERT INTO ${table}(${columns}) VALUES(${values.map(() => '?').join(',')})`).run(...values).lastInsertRowid) };
+  requireRow(table, id);
+  db.prepare(`UPDATE ${table} SET ${columns.split(',').map(column => column + '=?').join(',')} WHERE id=?`).run(...values, id);
+  return { id };
+}
+
+createServer(async (request, response) => {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  const send = (status, value) => {
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify(value));
+  };
+  try {
+    if (!demo && !timingSafeEqual(digest(request.headers.authorization ?? ''), expectedAuth)) {
+      response.setHeader('WWW-Authenticate', 'Basic realm="Qualitx ERP", charset="UTF-8"');
+      return send(401, { error: 'Admin sign-in required.' });
+    }
+    const url = new URL(request.url, origin);
+    const method = request.method;
+    const path = url.pathname;
+    if (method === 'GET' && Object.hasOwn(assets, path)) {
+      const [file, mime] = assets[path];
+      response.writeHead(200, { 'Content-Type': mime });
+      return response.end(readFileSync(new URL('./public/' + file, import.meta.url)));
+    }
+    if (method === 'GET' && path === '/api/state') return send(200, state(url.searchParams.get('month') ?? ''));
+    const file = /^\/api\/employees\/(\d+)\/(photo|cnicFront|cnicBack)$/.exec(path);
+    if (method === 'GET' && file) {
+      const [, employee, kind] = file;
+      const row = db.prepare('SELECT mime,payload FROM documents WHERE employee=? AND kind=?').get(employee, kind);
+      if (!row) return send(404, { error: 'Image not found.' });
+      const data = decrypt(row.payload, employee, kind);
+      response.writeHead(200, { 'Content-Type': row.mime });
+      return response.end(data);
+    }
+    if (method === 'PUT' && path === '/api/budget') {
+      const body = await jsonBody(request);
+      db.prepare('UPDATE budget SET salary=?,office=? WHERE id=1').run(integer(body.salary, 'salary budget'), integer(body.office, 'office budget'));
+      return send(200, { saved: true });
+    }
+    if (method === 'POST' && path === '/api/projects') {
+      const body = await jsonBody(request);
+      const name = string(body.name, 'project or stakeholder name', 100);
+      const result = db.prepare('INSERT OR IGNORE INTO projects(name) VALUES(?)').run(name);
+      if (!result.changes) throw new RequestError('That project or stakeholder already exists.', 409);
+      return send(201, { id: Number(result.lastInsertRowid) });
+    }
+    const record = /^\/api\/(employees|expenses|income)(?:\/(\d+))?$/.exec(path);
+    if (record) {
+      const [, table, idText] = record;
+      const id = idText === undefined ? null : integer(Number(idText), 'record ID', 1);
+      if ((method === 'POST' && id === null) || (method === 'PUT' && id !== null)) {
+        const body = await jsonBody(request);
+        const result = table === 'employees' ? saveEmployee(body, id) : writeLedger(table, body, id);
+        return send(id ? 200 : 201, result);
+      }
+      if (method === 'DELETE' && id) {
+        await jsonBody(request);
+        requireRow(table, id);
+        db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+        return send(200, { deleted: true });
+      }
+    }
+    send(404, { error: 'Page or endpoint not found.' });
+  } catch (error) {
+    if (!(error instanceof RequestError)) console.error('ERP request failed:', error.code ?? error.name);
+    send(error.status ?? 500, { error: error.status ? error.message : 'Unable to complete the request.' });
+  }
+}).listen(Number(process.env.ERP_PORT || 4174), '127.0.0.1', () => console.log(`Qualitx ERP listening at ${origin}${demo ? ' (demo)' : ''}`));
