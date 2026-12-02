@@ -403,7 +403,8 @@ function openEditor(title, markup, handler, submitLabel = 'Save') {
   dialog.showModal();
 }
 function readImage(file) {
-  if (file.size > 5_000_000) throw new Error('Each image must be 5 MB or smaller.');
+  const limit = state.fileLimit ?? 5_000_000;
+  if (file.size > limit) throw new Error(`Each image must be ${limit / 1_000_000} MB or smaller.`);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
@@ -423,7 +424,7 @@ function employeeEditor(record) {
     </div><fieldset><legend>Employee loan</legend>
     ${input('loanAmount','Loan amount (PKR)',e.loanAmount ?? 0,'number','required min="0" max="1000000000000" step="1"')}
     <p class="muted loan-help">Enter the total issued, including any amount already repaid. Current balance ${pkr(e.loanRemaining ?? 0)}.</p>
-    </fieldset><fieldset><legend>Employee images</legend><p class="muted">JPEG, PNG, or WebP · Up to 5 MB each</p>
+    </fieldset><fieldset><legend>Employee images</legend><p class="muted">JPEG, PNG, or WebP · Up to ${(state.fileLimit ?? 5_000_000) / 1_000_000} MB each</p>
     ${state.demo ? '<p class="muted">CNIC uploads are disabled in this demo.</p>' : ''}
     ${documentTypes.map(([key,label]) => `<div class="upload"><label>${label}<input type="file" name="${key}" accept="image/jpeg,image/png,image/webp"${state.demo && key !== 'photo' ? ' disabled' : ''}></label>
       ${e[key] ? `<label class="checkbox"><input type="checkbox" name="remove-${key}">Remove current image</label>` : ''}</div>`).join('')}</fieldset>`;

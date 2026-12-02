@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node --check api/erp.mjs",
+  "outputDirectory": "public",
+  "functions": {
+    "api/erp.mjs": { "includeFiles": "public/**", "maxDuration": 30 }
+  },
+  "routes": [
+    { "src": "/(.*)", "dest": "/api/erp?__erp_path=$1" }
+  ]
+}

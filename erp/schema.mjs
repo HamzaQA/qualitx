@@ -1,0 +1,70 @@
+export const initialProjects = ['Upwork H', 'Upwork A', 'Navigo', 'TOT', 'Xupervisor', 'Volopa', 'Upwork Z', 'WizJob'];
+
+export async function initializeDatabase(db) {
+  if ((await db.get('PRAGMA user_version')).user_version >= 1) return;
+  await db.transaction(async () => {
+    if ((await db.get('PRAGMA user_version')).user_version >= 1) return;
+    await db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('admin','user')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+      salt TEXT NOT NULL, passwordHash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS erp_sessions (
+      token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL, generation TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS erp_login_attempts (
+      peer TEXT PRIMARY KEY, expires INTEGER NOT NULL, attempts INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), salary INTEGER NOT NULL, office INTEGER NOT NULL);
+    INSERT OR IGNORE INTO budget VALUES(1, 0, 0);
+    CREATE TABLE IF NOT EXISTS bank_opening (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT NOT NULL, amount INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS payroll (
+      month TEXT PRIMARY KEY, date TEXT NOT NULL, amount INTEGER NOT NULL, employees INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS salary_payouts (
+      month TEXT NOT NULL, employee INTEGER NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL,
+      salary INTEGER NOT NULL CHECK(salary>=0), bonus INTEGER NOT NULL CHECK(bonus>=0),
+      loan INTEGER NOT NULL CHECK(loan>=0 AND loan<=salary+bonus), revision INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY(month,employee)
+    );
+    CREATE TABLE IF NOT EXISTS employee_loans (
+      employee INTEGER PRIMARY KEY, amount INTEGER NOT NULL CHECK(amount>=0)
+    );
+    CREATE INDEX IF NOT EXISTS salary_payouts_by_employee ON salary_payouts(employee);
+    INSERT OR IGNORE INTO employee_loans(employee,amount)
+      SELECT employee,SUM(loan) FROM salary_payouts GROUP BY employee HAVING SUM(loan)>0;
+    CREATE VIEW IF NOT EXISTS employee_loan_balances AS
+      SELECT l.employee, l.amount AS loanAmount, l.amount-COALESCE(SUM(p.loan),0) AS loanRemaining
+        FROM employee_loans l LEFT JOIN salary_payouts p ON p.employee=l.employee GROUP BY l.employee;
+    CREATE TABLE IF NOT EXISTS bank_transfers (
+      id INTEGER PRIMARY KEY, date TEXT NOT NULL, month TEXT NOT NULL, partner TEXT NOT NULL, amount INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS employees (
+      id INTEGER PRIMARY KEY, firstName TEXT NOT NULL, lastName TEXT NOT NULL,
+      salary INTEGER NOT NULL, joinDate TEXT NOT NULL, leaveQuota INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('Active','Inactive'))
+    );
+    CREATE TABLE IF NOT EXISTS documents (
+      employee INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+      mime TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(employee,kind)
+    );
+    CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE);
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY, date TEXT NOT NULL, category TEXT NOT NULL,
+      payer TEXT NOT NULL, description TEXT NOT NULL, amount INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS income (
+      id INTEGER PRIMARY KEY, date TEXT NOT NULL, project INTEGER NOT NULL REFERENCES projects(id),
+      description TEXT NOT NULL, amount INTEGER NOT NULL, recipient TEXT NOT NULL DEFAULT 'Qualitx'
+    );
+    `);
+    if (!(await db.all("PRAGMA table_info('income')")).some(column => column.name === 'recipient')) {
+      await db.exec("ALTER TABLE income ADD COLUMN recipient TEXT NOT NULL DEFAULT 'Qualitx'");
+    }
+    if (!await db.get('SELECT 1 FROM projects LIMIT 1')) {
+      for (const name of initialProjects) await db.run('INSERT INTO projects(name) VALUES(?)', name);
+    }
+    await db.exec('PRAGMA user_version=1');
+  });
+}

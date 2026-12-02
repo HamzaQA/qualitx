@@ -2,6 +2,9 @@
 !Dockerfile
 !server.mjs
 !accounting.mjs
+!application.mjs
+!database.mjs
+!schema.mjs
 !document-crypto.mjs
 !container-start.sh
 !public/

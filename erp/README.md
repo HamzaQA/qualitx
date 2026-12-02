@@ -57,3 +57,24 @@ node erp/export-demo.mjs erp/.data/demo-4176.sqlite erp/.data/erp.sqlite
 ```
 
 The export keeps the demo database intact and encrypts the uploaded photos in the copy. Transfer the copy privately to the persistent volume as `/data/erp.sqlite` before starting the production service with those records. The export rejects an existing destination. Run a backup before replacing any hosted database and keep database copies out of Git and container images. The configured production admin password governs the primary account. Additional users retain their existing credentials and roles.
+
+## Vercel deployment
+
+Create a dedicated Vercel project in the Qualitx team and link it to the `erp` branch of this repository with `erp/` as the root directory. The checked-in Vercel configuration serves the UI and API through a Node.js 22 function. Attach a fresh Turso Cloud database to the ERP project and configure these production variables:
+
+| Setting | Value |
+| --- | --- |
+| `ERP_ORIGIN` | `https://erp.qualitxinc.com` |
+| `ERP_ADMIN_PASSWORD` | A private administrator password with 16–512 characters |
+| `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |
+
+The hosted app stores records, session tokens, and sign-in limits in Turso so they work across Vercel instances. Image uploads on Vercel accept files up to 1 MB each. The maximum protects the combined photo and CNIC upload from the function request-size limit. Image data stays encrypted and is served through authenticated employee document routes.
+
+For a database migration, install the ERP dependencies with `npm ci --prefix erp`, then run the import from a trusted machine with its production Turso credentials and document key set:
+
+```sh
+node erp/import-vercel.mjs erp/.data/demo-4176.sqlite
+```
+
+The import reads a consistent SQLite snapshot, encrypts photos, and copies records and ERP accounts in a single transaction. It rejects an already populated target. It leaves the source intact and excludes local sign-in sessions. For preview testing, use synthetic records and a separate preview database. Assign `erp.qualitxinc.com` to the ERP project after validating sign-in and data. Keep the marketing site's domain on its current project.
