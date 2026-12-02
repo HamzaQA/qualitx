@@ -9,17 +9,16 @@ import { bankRecipient, monthlySettlement, partners } from './accounting.mjs';
 const demo = process.argv.includes('--demo');
 const password = process.env.ERP_ADMIN_PASSWORD;
 const secret = process.env.ERP_DOCUMENT_KEY;
-const origin = process.env.ERP_ORIGIN || 'http://127.0.0.1:4174';
+const port = Number(process.env.ERP_PORT || 4174);
+const origin = process.env.ERP_ORIGIN || `http://127.0.0.1:${port}`;
 if (!demo && (!password || password.length < 16 || !/^[a-f0-9]{64}$/i.test(secret ?? ''))) {
   throw new Error('Set ERP_ADMIN_PASSWORD (16+ characters) and ERP_DOCUMENT_KEY (64 hex characters).');
 }
 const key = demo ? null : Buffer.from(secret, 'hex');
 const directory = process.env.ERP_DATA_DIR || fileURLToPath(new URL('./.data/', import.meta.url));
-if (!demo) {
-  process.umask(0o077);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-}
-const db = new DatabaseSync(demo ? ':memory:' : resolve(directory, 'erp.sqlite'));
+process.umask(0o077);
+mkdirSync(directory, { recursive: true, mode: 0o700 });
+const db = new DatabaseSync(resolve(directory, demo ? `demo-${port}.sqlite` : 'erp.sqlite'));
 db.exec(`
   PRAGMA foreign_keys = ON;
   PRAGMA journal_mode = WAL;
@@ -338,4 +337,4 @@ createServer(async (request, response) => {
     if (!(error instanceof RequestError)) console.error('ERP request failed:', error.code ?? error.name);
     send(error.status ?? 500, { error: error.status ? error.message : 'Unable to complete the request.' });
   }
-}).listen(Number(process.env.ERP_PORT || 4174), '127.0.0.1', () => console.log(`Qualitx ERP listening at ${origin}${demo ? ' (demo)' : ''}`));
+}).listen(port, '127.0.0.1', () => console.log(`Qualitx ERP listening at ${origin}${demo ? ' (demo)' : ''}`));

@@ -4,7 +4,7 @@ The ERP runs as a separate Node.js 22+ application from this directory. The webs
 
 ## Local preview
 
-From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The demo stores records in memory and disables CNIC uploads.
+From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment.
 
 ## Private deployment
 
