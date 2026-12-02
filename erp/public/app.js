@@ -12,7 +12,9 @@ const isoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karach
 const pkr = value => `PKR ${currency.format(value)}`;
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const sum = rows => rows.reduce((total, row) => total + row.amount, 0);
-const tableNames = ['overview', 'employees', 'salary', 'expenses', 'income', 'bank'];
+const ledgerViews = ['expenses', 'income'];
+const adminViews = ['overview', 'employees', 'salary', ...ledgerViews, 'bank', 'users'];
+const roleLabel = role => role === 'admin' ? 'Administrator' : 'ERP User';
 const accountName = value => ({ Qualitx: 'Qualitx bank account', Hamza: 'Hamza Majid', 'Abdul Rehman': 'Abdul Rehman' })[value];
 const bankCurrency = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const paisa = value => `PKR ${bankCurrency.format(value / 100)}`;
@@ -27,7 +29,7 @@ const payoutDrafts = new Map();
 
 month.value = isoToday().slice(0, 7);
 let selectedMonth = month.value;
-const currentView = () => tableNames.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+const allowedViews = () => state?.user.role === 'admin' ? adminViews : ledgerViews;
 const entryDate = () => isoToday().startsWith(month.value) ? isoToday() : month.value + '-01';
 const monthLabel = () => new Intl.DateTimeFormat('en-PK', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(month.value + '-01T00:00:00Z'));
 
@@ -59,6 +61,9 @@ async function refresh() {
     state = result;
     loadedMonth = requestedMonth;
     document.querySelector('#mode').hidden = !state.demo;
+    const accountLabel = document.querySelector('#account-label');
+    accountLabel.textContent = state.user.username;
+    accountLabel.hidden = false;
     render();
   } catch (error) {
     if (request !== loading) return;
@@ -123,17 +128,20 @@ function ledger(type) {
   const expense = type === 'expenses';
   const rows = state[type];
   const title = expense ? 'Expenses' : 'Income';
+  const isAdmin = state.user.role === 'admin';
   const actions = expense ? button('expenses:new', 'Add expense')
-    : button('project', 'Add project or stakeholder', true) + button('income:new', 'Add income');
+    : (isAdmin ? button('project', 'Add project or stakeholder', true) : '') + button('income:new', 'Add income');
+  const columns = expense
+    ? ['Date', 'Expense type', 'Paid by', 'Description', 'Amount']
+    : ['Date', 'Project or stakeholder', 'Received by', 'Description', 'Amount'];
+  if (isAdmin) columns.push('Actions');
   const summary = expense
     ? breakdown('By payer', state.payers.map(payer => [payer, totals(rows, 'payer').get(payer) ?? 0]))
     : breakdown('By project or stakeholder', [...totals(rows, 'name')]);
   return header(title, `${escape(monthLabel())} · ${pkr(sum(rows))} total`, actions) +
-    `<div class="ledger">${table(expense
-      ? ['Date', 'Expense type', 'Paid by', 'Description', 'Amount', 'Actions']
-      : ['Date', 'Project or stakeholder', 'Received by', 'Description', 'Amount', 'Actions'],
+    `<div class="ledger">${table(columns,
       rows.map(row => `<tr><td>${row.date}</td><td><strong>${escape(expense ? row.category : row.name)}</strong></td>
-        ${expense ? `<td>${escape(accountName(row.payer))}</td>` : `<td>${escape(accountName(row.recipient))}</td>`}<td>${escape(row.description || '—')}</td><td>${pkr(row.amount)}</td><td>${actionsFor(type, row.id)}</td></tr>`),
+        ${expense ? `<td>${escape(accountName(row.payer))}</td>` : `<td>${escape(accountName(row.recipient))}</td>`}<td>${escape(row.description || '—')}</td><td>${pkr(row.amount)}</td>${isAdmin ? `<td>${actionsFor(type, row.id)}</td>` : ''}</tr>`),
       `No ${title.toLowerCase()} recorded for this month.`)}${summary}</div>`;
 }
 function bankPage() {
@@ -327,14 +335,53 @@ view.addEventListener('submit', event => {
   }, previous ? 'Save correction' : 'Confirm payment');
 });
 
+function usersPage() {
+  return header('Users', 'Manage who can sign in to Qualitx ERP.', button('users:new', 'Add user')) +
+    table(['Name', 'Username', 'Role', 'Status', 'Action'], state.accounts.map(account => {
+      const status = account.active ? 'Active' : 'Disabled';
+      const action = !account.id ? 'Primary account' : account.id === state.user.id ? 'Current account'
+        : button(`users:toggle:${account.id}`, account.active ? 'Disable' : 'Enable', true);
+      return `<tr><td><strong>${escape(account.name)}</strong></td><td>${escape(account.username)}</td>
+        <td>${roleLabel(account.role)}</td><td><span class="status ${account.active ? 'active' : ''}">${status}</span></td>
+        <td>${action}</td></tr>`;
+    }), 'No ERP accounts yet.');
+}
+function userEditor(action, id) {
+  if (action === 'new') {
+    openEditor('Add ERP user', `<div class="field-grid">
+      ${input('name', 'Full name', '', 'text', 'required maxlength="100"')}
+      ${input('username', 'Username', '', 'text', 'required minlength="3" maxlength="40" pattern="[a-zA-Z0-9][a-zA-Z0-9._\\-]{2,39}" autocapitalize="none" spellcheck="false"')}
+      </div>${select('role', 'Role', [['user', 'ERP User'], ['admin', 'Administrator']], 'user')}
+      <p class="muted">ERP Users can view and add expenses and income. Administrators manage all pages and accounts.</p>
+      ${input('password', 'Initial password', '', 'password', 'required minlength="16" maxlength="512" autocomplete="new-password"')}
+      <p class="muted">Use at least 16 characters. Share the password privately with this user.</p>`, async data => {
+      await api('users', 'POST', Object.fromEntries(data));
+      return 'ERP user added.';
+    }, 'Create user');
+    return;
+  }
+  const account = state.accounts.find(row => row.id === Number(id));
+  const next = !account.active;
+  const title = next ? 'Enable user' : 'Disable user';
+  openEditor(title, `<p>${title} <strong>${escape(account.username)}</strong>?${next ? '' : ' This will sign the user out.'}</p>`, async () => {
+    await api('users/' + account.id, 'PATCH', { active: next });
+    return next ? 'ERP user enabled.' : 'ERP user disabled.';
+  }, title);
+}
+
 function render() {
-  const current = currentView();
+  if (!state) return;
+  const pages = allowedViews();
+  const requested = location.hash.slice(1);
+  const current = pages.includes(requested) ? requested : pages[0];
+  if (requested && requested !== current) history.replaceState(null, '', '#' + current);
   for (const link of document.querySelectorAll('nav a')) {
+    link.hidden = !pages.includes(link.hash.slice(1));
     if (link.hash === '#' + current) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (!state) return;
-  view.innerHTML = current === 'overview' ? overview() : current === 'employees' ? employees() : current === 'bank' ? bankPage() : current === 'salary' ? salaryPage() : ledger(current);
+  const pagesByName = { overview, employees, salary: salaryPage, bank: bankPage, users: usersPage };
+  view.innerHTML = ledgerViews.includes(current) ? ledger(current) : pagesByName[current]();
 }
 function input(name, label, value = '', type = 'text', attributes = 'required') {
   return `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}" ${attributes}></label>`;
@@ -427,7 +474,9 @@ view.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
   if (!target || !state) return;
   const [type, action, id] = target.dataset.action.split(':');
-  if (type === 'bank') {
+  if (type === 'users') {
+    userEditor(action, id);
+  } else if (type === 'bank') {
     bankEditor(action, id);
   } else if (type === 'budget') {
     openEditor('Edit monthly budgets', input('salary','Salary budget (PKR)',state.budget.salary,'number','required min="0" step="1"') +

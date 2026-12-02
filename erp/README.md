@@ -24,6 +24,12 @@ Employee images are encrypted in the database with AES-256-GCM. Only authenticat
 
 Monthly budgets are fixed recurring targets. Salary estimates use current active employee records and full monthly salaries for employees who joined by the end of the selected month. Expenses and income are grouped by entry date, and income totals sum the amounts recorded under each project or stakeholder. There are no allocation percentages or historical payroll snapshots.
 
+## ERP users
+
+The configured `admin` account is the primary administrator. Open **Users** to create additional accounts with individual usernames and passwords. Administrators can manage all records and accounts. ERP Users can view and add expense and income entries. Administrators retain access to corrections, project setup, employees, CNIC images, salary payouts, and bank records.
+
+From **Users**, administrators can disable or re-enable other accounts. Disabling an account also revokes its active sessions. Additional credentials are stored as salted scrypt password hashes, and the primary administrator is configured through the environment.
+
 ## Bank account and monthly settlement
 
 Set the Qualitx bank opening date and balance before reconciling activity. Qualitx income adds to the bank ledger automatically, and Qualitx-paid expenses reduce it. Partner income stays with its recipient until settlement. Existing income entries default to Qualitx after the migration and can be edited to correct the recipient.

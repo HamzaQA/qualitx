@@ -17,18 +17,20 @@
         <span>Qualitx <small>ERP</small></span>
       </a>
       <nav aria-label="Workspace">
-        <a href="#overview">Overview</a>
-        <a href="#employees">Employees</a>
-        <a href="#salary">Salary Payout</a>
+        <a href="#overview" hidden>Overview</a>
+        <a href="#employees" hidden>Employees</a>
+        <a href="#salary" hidden>Salary Payout</a>
         <a href="#expenses">Expenses</a>
         <a href="#income">Income</a>
-        <a href="#bank">Bank Account</a>
+        <a href="#bank" hidden>Bank Account</a>
+        <a href="#users" hidden>Users</a>
       </nav>
       <div class="sidebar-foot">Qualitx operations</div>
     </aside>
     <main id="main">
       <header class="topbar">
         <p id="mode" hidden>Local demo</p>
+        <span id="account-label" class="account-label" hidden></span>
         <label for="month">Reporting month</label>
         <input type="month" id="month">
         <button type="button" id="sign-out" class="quiet">Sign out</button>

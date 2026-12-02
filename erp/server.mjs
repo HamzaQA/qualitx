@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,11 @@ const db = new DatabaseSync(resolve(directory, demo ? `demo-${port}.sqlite` : 'e
 db.exec(`
   PRAGMA foreign_keys = ON;
   PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE, name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('admin','user')), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+    salt TEXT NOT NULL, passwordHash TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), salary INTEGER NOT NULL, office INTEGER NOT NULL);
   INSERT OR IGNORE INTO budget VALUES(1, 0, 0);
   CREATE TABLE IF NOT EXISTS bank_opening (id INTEGER PRIMARY KEY CHECK(id=1), date TEXT NOT NULL, amount INTEGER NOT NULL);
@@ -84,8 +89,10 @@ const categories = [
   'Freelancer/Gsuite', 'Abdul Upwork', 'godayy', 'PSEB', 'MailTrack', 'Rubeet Upwork', 'Ezaaz Upwork',
 ];
 const kinds = ['photo', 'cnicFront', 'cnicBack'];
-const digest = value => createHash('sha256').update(value).digest();
-const expectedCredentials = digest(JSON.stringify(['admin', password]));
+const primaryAccount = { id: 0, username: 'admin', name: 'Primary administrator', role: 'admin', active: true };
+const passwordDigest = (value, salt) => scryptSync(value, salt, 64);
+const primarySalt = randomBytes(16).toString('hex');
+const primaryHash = passwordDigest(password, primarySalt);
 const secureCookie = originURL.protocol === 'https:';
 const cookieName = secureCookie ? '__Host-qualitx_erp' : `qualitx_erp_${port}`;
 const sessionMaxAge = 8 * 60 * 60;
@@ -98,8 +105,17 @@ function sessionToken(request) {
   const prefix = cookieName + '=';
   const token = request.headers.cookie?.split(';').map(value => value.trim()).find(value => value.startsWith(prefix))?.slice(prefix.length);
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-  const expires = sessions.get(token);
-  if (expires > Date.now()) return token;
+  const session = sessions.get(token);
+  if (session?.expires > Date.now()) return token;
+  sessions.delete(token);
+  return null;
+}
+function sessionUser(token) {
+  if (!token) return null;
+  const { userId } = sessions.get(token);
+  if (userId === 0) return primaryAccount;
+  const account = db.prepare('SELECT id,username,name,role,active FROM users WHERE id=? AND active=1').get(userId);
+  if (account) return account;
   sessions.delete(token);
   return null;
 }
@@ -114,19 +130,24 @@ function signIn(request, response, credentials) {
     response.setHeader('Retry-After', String(Math.ceil((failures[0] + loginWindow - now) / 1000)));
     throw new RequestError('Too many sign-in attempts. Try again later.', 429);
   }
-  const supplied = digest(JSON.stringify([credentials.username, credentials.password]));
-  if (!timingSafeEqual(supplied, expectedCredentials)) {
+  const username = typeof credentials.username === 'string' ? credentials.username.trim().toLowerCase() : '';
+  const candidate = typeof credentials.password === 'string' ? credentials.password : '';
+  const row = username === primaryAccount.username ? primaryAccount
+    : db.prepare('SELECT * FROM users WHERE username=?').get(username);
+  const expected = row?.id ? Buffer.from(row.passwordHash, 'hex') : primaryHash;
+  const supplied = passwordDigest(candidate, row?.salt ?? primarySalt);
+  if (!timingSafeEqual(supplied, expected) || !row?.active) {
     loginFailures.set(peer, [...failures, now]);
     throw new RequestError('Incorrect username or password.', 401);
   }
   loginFailures.delete(peer);
   sessions.delete(sessionToken(request));
-  for (const [token, expires] of sessions) {
-    if (expires <= now) sessions.delete(token);
+  for (const [token, session] of sessions) {
+    if (session.expires <= now) sessions.delete(token);
   }
   if (sessions.size >= 100) sessions.delete(sessions.keys().next().value);
   const token = randomBytes(32).toString('base64url');
-  sessions.set(token, now + sessionMaxAge * 1000);
+  sessions.set(token, { userId: row.id, expires: now + sessionMaxAge * 1000 });
   setSessionCookie(response, token, sessionMaxAge);
 }
 const assets = {
@@ -149,6 +170,38 @@ function string(value, label, limit, optional = false) {
 function integer(value, label, min = 0, max = 1_000_000_000_000) {
   if (!Number.isSafeInteger(value) || value < min || value > max) throw new RequestError(`Enter a valid ${label}.`);
   return value;
+}
+function createUser(body) {
+  const username = string(body.username, 'username', 40).toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username)) {
+    throw new RequestError('Use 3–40 letters, numbers, periods, underscores, or hyphens for the username.');
+  }
+  if (username === primaryAccount.username || db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) {
+    throw new RequestError('That username is already in use.', 409);
+  }
+  const name = string(body.name, 'full name', 100);
+  const role = choice(body.role, ['admin','user'], 'role');
+  if (typeof body.password !== 'string' || body.password.length < 16 || body.password.length > 512 || !body.password.trim()) {
+    throw new RequestError('Use a password with 16–512 characters.');
+  }
+  const salt = randomBytes(16).toString('hex');
+  const hash = passwordDigest(body.password, salt).toString('hex');
+  const result = db.prepare('INSERT OR IGNORE INTO users(username,name,role,salt,passwordHash) VALUES(?,?,?,?,?)')
+    .run(username, name, role, salt, hash);
+  if (!result.changes) throw new RequestError('That username is already in use.', 409);
+  return { id: Number(result.lastInsertRowid) };
+}
+function setUserActive(id, active, adminId) {
+  if (typeof active !== 'boolean') throw new RequestError('Choose a valid status.');
+  if (id === adminId) throw new RequestError('You cannot disable your own account.');
+  const result = db.prepare('UPDATE users SET active=? WHERE id=?').run(Number(active), id);
+  if (!result.changes) throw new RequestError('User not found.', 404);
+  if (!active) {
+    for (const [token, session] of sessions) {
+      if (session.userId === id) sessions.delete(token);
+    }
+  }
+  return { active };
 }
 function date(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new RequestError('Enter a valid date.');
@@ -329,24 +382,28 @@ function bankState(month, salaries) {
   const balance = movements.reduce((total, row) => total + row.amount, opening.amount);
   return { opening, payroll, transfers, pendingPayroll, balance, movements: movements.filter(row => row.date.startsWith(month)) };
 }
-function state(month) {
+function state(month, user) {
   validMonth(month);
-  const budget = db.prepare('SELECT salary,office FROM budget WHERE id=1').get();
   const expenses = db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%');
   const income = db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%');
+  const projects = db.prepare('SELECT * FROM projects ORDER BY name').all();
+  const { id, username, name, role } = user;
+  const ledger = { demo, categories, payers, expenses, income, projects, user: { id, username, name, role } };
+  if (role !== 'admin') return ledger;
+  const budget = db.prepare('SELECT salary,office FROM budget WHERE id=1').get();
   const balances = new Map(db.prepare('SELECT * FROM employee_loan_balances').all()
     .map(({ employee, loanAmount, loanRemaining }) => [employee, { loanAmount, loanRemaining }]));
   const salaries = salaryState(month, balances);
   const bank = bankState(month, salaries);
   return {
-    demo, categories, payers, budget, expenses, income, bank, salaries,
+    ...ledger, budget, bank, salaries,
+    accounts: [primaryAccount, ...db.prepare('SELECT id,username,name,role,active FROM users ORDER BY username').all()],
     settlement: monthlySettlement({ income, expenses, budget, transfers: bank.transfers }),
     employees: db.prepare(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicBack') AS cnicBack
       FROM employees e ORDER BY lastName,firstName,id`).all()
       .map(row => ({ ...row, ...(balances.get(row.id) ?? emptyLoan) })),
-    projects: db.prepare('SELECT * FROM projects ORDER BY name').all(),
   };
 }
 function writeLedger(table, body, id) {
@@ -379,6 +436,7 @@ createServer(async (request, response) => {
     const method = request.method;
     const path = url.pathname;
     const token = sessionToken(request);
+    const user = sessionUser(token);
     if (method === 'POST' && path === '/api/login') {
       const body = await jsonBody(request, 4096);
       signIn(request, response, body);
@@ -390,19 +448,30 @@ createServer(async (request, response) => {
       setSessionCookie(response, '', 0);
       return send(200, { signedOut: true });
     }
-    if (method === 'GET' && ((path === '/' && !token) || (path === '/login' && token))) {
-      response.writeHead(302, { Location: token ? '/' : '/login' });
+    if (method === 'GET' && ((path === '/' && !user) || (path === '/login' && user))) {
+      response.writeHead(302, { Location: user ? '/' : '/login' });
       return response.end();
     }
-    if (!token && !(method === 'GET' && publicAssets.has(path))) {
-      return send(401, { error: 'Admin sign-in required.' });
+    if (!user && !(method === 'GET' && publicAssets.has(path))) {
+      return send(401, { error: 'ERP sign-in required.' });
     }
     if (method === 'GET' && Object.hasOwn(assets, path)) {
       const [file, mime] = assets[path];
       response.writeHead(200, { 'Content-Type': mime });
       return response.end(readFileSync(new URL('./public/' + file, import.meta.url)));
     }
-    if (method === 'GET' && path === '/api/state') return send(200, state(url.searchParams.get('month') ?? ''));
+    if (method === 'GET' && path === '/api/state') return send(200, state(url.searchParams.get('month') ?? '', user));
+    if (user.role !== 'admin' && !(method === 'POST' && (path === '/api/expenses' || path === '/api/income'))) {
+      return send(403, { error: 'Administrator access required.' });
+    }
+    if (method === 'POST' && path === '/api/users') {
+      return send(201, createUser(await jsonBody(request, 4096)));
+    }
+    const account = /^\/api\/users\/(\d+)$/.exec(path);
+    if (method === 'PATCH' && account) {
+      const body = await jsonBody(request, 4096);
+      return send(200, setUserActive(integer(Number(account[1]), 'user ID', 1), body.active, user.id));
+    }
     const file = /^\/api\/employees\/(\d+)\/(photo|cnicFront|cnicBack)$/.exec(path);
     if (method === 'GET' && file) {
       const [, employee, kind] = file;
