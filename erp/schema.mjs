@@ -1,9 +1,14 @@
 export const initialProjects = ['Upwork H', 'Upwork A', 'Navigo', 'TOT', 'Xupervisor', 'Volopa', 'Upwork Z', 'WizJob'];
 
+async function schemaVersion(db) {
+  const table = await db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='erp_schema'");
+  return table ? (await db.get('SELECT MAX(version) AS version FROM erp_schema')).version : 0;
+}
+
 export async function initializeDatabase(db) {
-  if ((await db.get('PRAGMA user_version')).user_version >= 1) return;
+  if (await schemaVersion(db) >= 1) return;
   await db.transaction(async () => {
-    if ((await db.get('PRAGMA user_version')).user_version >= 1) return;
+    if (await schemaVersion(db) >= 1) return;
     await db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE UNIQUE, name TEXT NOT NULL,
@@ -65,6 +70,6 @@ export async function initializeDatabase(db) {
     if (!await db.get('SELECT 1 FROM projects LIMIT 1')) {
       for (const name of initialProjects) await db.run('INSERT INTO projects(name) VALUES(?)', name);
     }
-    await db.exec('PRAGMA user_version=1');
+    await db.exec('CREATE TABLE IF NOT EXISTS erp_schema(version INTEGER PRIMARY KEY); INSERT OR IGNORE INTO erp_schema VALUES(1);');
   });
 }

@@ -69,6 +69,8 @@ Create a dedicated Vercel project in the Qualitx team and link it to the `erp` b
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |
 
+For a manually packaged release, run `vercel build --prod` from the linked repository checkout, then `node erp/build-vercel.mjs .vercel/output` to include the HTML, CSS and images alongside the function. Publish the resulting artifact with `vercel deploy --prebuilt --prod`.
+
 The hosted app stores records, session tokens, and sign-in limits in Turso so they work across Vercel instances. Image uploads on Vercel accept files up to 1 MB each. The maximum protects the combined photo and CNIC upload from the function request-size limit. Image data stays encrypted and is served through authenticated employee document routes.
 
 For a database migration, install the ERP dependencies with `npm ci --prefix erp`, then run the import from a trusted machine with its production Turso credentials and document key set:
