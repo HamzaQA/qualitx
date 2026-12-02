@@ -34,6 +34,15 @@ db.exec(`
     loan INTEGER NOT NULL CHECK(loan>=0 AND loan<=salary+bonus), revision INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY(month,employee)
   );
+  CREATE TABLE IF NOT EXISTS employee_loans (
+    employee INTEGER PRIMARY KEY, amount INTEGER NOT NULL CHECK(amount>=0)
+  );
+  CREATE INDEX IF NOT EXISTS salary_payouts_by_employee ON salary_payouts(employee);
+  INSERT OR IGNORE INTO employee_loans(employee,amount)
+    SELECT employee,SUM(loan) FROM salary_payouts GROUP BY employee HAVING SUM(loan)>0;
+  CREATE VIEW IF NOT EXISTS employee_loan_balances AS
+    SELECT l.employee, l.amount AS loanAmount, l.amount-COALESCE(SUM(p.loan),0) AS loanRemaining
+      FROM employee_loans l LEFT JOIN salary_payouts p ON p.employee=l.employee GROUP BY l.employee;
   CREATE TABLE IF NOT EXISTS bank_transfers (
     id INTEGER PRIMARY KEY, date TEXT NOT NULL, month TEXT NOT NULL, partner TEXT NOT NULL, amount INTEGER NOT NULL
   );
@@ -154,6 +163,26 @@ function decrypt(payload, employee, kind) {
 function requireRow(table, id) {
   if (!db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) throw new RequestError('Record not found.', 404);
 }
+function writeTransaction(operation) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = operation();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+const emptyLoan = { loanAmount: 0, loanRemaining: 0 };
+function loanBalance(employee) {
+  return db.prepare('SELECT loanAmount,loanRemaining FROM employee_loan_balances WHERE employee=?').get(employee) ?? emptyLoan;
+}
+function saveLoanAmount(employee, amount) {
+  const { loanAmount, loanRemaining } = loanBalance(employee);
+  if (amount < loanAmount - loanRemaining) throw new RequestError('Loan amount cannot be lower than the amount already repaid.');
+  db.prepare('INSERT INTO employee_loans VALUES(?,?) ON CONFLICT(employee) DO UPDATE SET amount=excluded.amount').run(employee, amount);
+}
 function saveEmployee(body, id) {
   const fields = [
     string(body.firstName, 'first name', 80), string(body.lastName, 'last name', 80),
@@ -161,25 +190,22 @@ function saveEmployee(body, id) {
     choice(body.status, ['Active', 'Inactive'], 'employee status'),
   ];
   const files = kinds.map(kind => [kind, image(body[kind], kind)]);
-  db.exec('BEGIN');
-  try {
+  const loan = body.loanAmount === undefined ? undefined : integer(body.loanAmount, 'loan amount');
+  return writeTransaction(() => {
     if (id) {
       requireRow('employees', id);
       db.prepare('UPDATE employees SET firstName=?, lastName=?, salary=?, joinDate=?, leaveQuota=?, status=? WHERE id=?').run(...fields, id);
     } else {
-      id = db.prepare('SELECT COALESCE(MAX(id),0)+1 AS id FROM (SELECT id FROM employees UNION ALL SELECT employee AS id FROM salary_payouts)').get().id;
+      id = db.prepare('SELECT COALESCE(MAX(id),0)+1 AS id FROM (SELECT id FROM employees UNION ALL SELECT employee AS id FROM salary_payouts UNION ALL SELECT employee AS id FROM employee_loans)').get().id;
       db.prepare('INSERT INTO employees(id,firstName,lastName,salary,joinDate,leaveQuota,status) VALUES(?,?,?,?,?,?,?)').run(id, ...fields);
     }
+    if (loan !== undefined) saveLoanAmount(id, loan);
     for (const [kind, file] of files) {
       if (file === null) db.prepare('DELETE FROM documents WHERE employee=? AND kind=?').run(id, kind);
       if (file) db.prepare('INSERT OR REPLACE INTO documents VALUES(?,?,?,?)').run(id, kind, file.mime, encrypt(file.data, id, kind));
     }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-  return { id };
+    return { id };
+  });
 }
 function validMonth(month) {
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new RequestError('Choose a valid month.');
@@ -188,24 +214,29 @@ function validMonth(month) {
 function eligibleEmployees(month) {
   return db.prepare("SELECT id, firstName || ' ' || lastName AS name, salary FROM employees WHERE status='Active' AND substr(joinDate,1,7)<=? ORDER BY lastName, firstName").all(month);
 }
-function salaryState(month) {
+function salaryState(month, balances) {
   const eligible = eligibleEmployees(month);
   const paid = db.prepare('SELECT *, salary+bonus-loan AS transferred FROM salary_payouts WHERE month=? ORDER BY name,employee').all(month);
   const paidIds = new Set(paid.map(row => row.employee));
   return {
     legacy: db.prepare('SELECT * FROM payroll WHERE month=?').get(month),
-    paid,
-    pending: eligible.filter(employee => !paidIds.has(employee.id)),
+    paid: paid.map(row => ({ ...row, ...(balances.get(row.employee) ?? emptyLoan) })),
+    pending: eligible.filter(employee => !paidIds.has(employee.id))
+      .map(row => ({ ...row, ...(balances.get(row.id) ?? emptyLoan) })),
   };
 }
 function saveSalaryPayout(month, employee, body, correction) {
   const salary = integer(body.salary, 'total salary');
   const bonus = integer(body.bonus, 'bonus');
   const loan = integer(body.loan, 'loan deduction', 0, salary + bonus);
+  return writeTransaction(() => writeSalaryPayout(month, employee, body, correction, salary, bonus, loan));
+}
+function writeSalaryPayout(month, employee, body, correction, salary, bonus, loan) {
   const existing = db.prepare('SELECT * FROM salary_payouts WHERE month=? AND employee=?').get(month, employee);
   if (correction) {
     if (!existing) throw new RequestError('Salary payment not found.', 404);
     if (existing.revision !== body.revision) throw new RequestError('This payment has changed. Refresh before editing it.', 409);
+    if (loan > loanBalance(employee).loanRemaining + existing.loan) throw new RequestError('Loan deduction cannot exceed the outstanding loan balance.');
     const updated = db.prepare('UPDATE salary_payouts SET salary=?,bonus=?,loan=?,revision=revision+1 WHERE month=? AND employee=? AND revision=?')
       .run(salary, bonus, loan, month, employee, body.revision);
     if (!updated.changes) throw new RequestError('This payment has changed. Refresh before editing it.', 409);
@@ -216,6 +247,7 @@ function saveSalaryPayout(month, employee, body, correction) {
   if (db.prepare('SELECT 1 FROM payroll WHERE month=?').get(month)) throw new RequestError('This month has a legacy payroll entry. Reverse it before recording individual payments.', 409);
   const payee = eligibleEmployees(month).find(row => row.id === employee);
   if (!payee) throw new RequestError('This employee is not eligible for the selected month.', 404);
+  if (loan > loanBalance(employee).loanRemaining) throw new RequestError('Loan deduction cannot exceed the outstanding loan balance.');
   const paymentDate = date(body.date);
   const opening = db.prepare('SELECT date FROM bank_opening WHERE id=1').get();
   if (paymentDate.slice(0, 7) < month) throw new RequestError('Payment date cannot be before the salary month.');
@@ -253,7 +285,9 @@ function state(month) {
   const budget = db.prepare('SELECT salary,office FROM budget WHERE id=1').get();
   const expenses = db.prepare("SELECT * FROM expenses WHERE date LIKE ? ORDER BY date DESC,id DESC").all(month + '-%');
   const income = db.prepare("SELECT i.*, p.name FROM income i JOIN projects p ON i.project=p.id WHERE i.date LIKE ? ORDER BY i.date DESC,i.id DESC").all(month + '-%');
-  const salaries = salaryState(month);
+  const balances = new Map(db.prepare('SELECT * FROM employee_loan_balances').all()
+    .map(({ employee, loanAmount, loanRemaining }) => [employee, { loanAmount, loanRemaining }]));
+  const salaries = salaryState(month, balances);
   const bank = bankState(month, salaries);
   return {
     demo, categories, payers, budget, expenses, income, bank, salaries,
@@ -261,7 +295,8 @@ function state(month) {
     employees: db.prepare(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
       EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicBack') AS cnicBack
-      FROM employees e ORDER BY lastName,firstName,id`).all(),
+      FROM employees e ORDER BY lastName,firstName,id`).all()
+      .map(row => ({ ...row, ...(balances.get(row.id) ?? emptyLoan) })),
     projects: db.prepare('SELECT * FROM projects ORDER BY name').all(),
   };
 }

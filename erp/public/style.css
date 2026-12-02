@@ -212,7 +212,7 @@ dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); }
 .salary-table output { font-weight: 700; white-space: nowrap; }
 .salary-table button { white-space: nowrap; }
 
-@media (max-width: 900px) {
+@media (max-width: 1030px) {
   .salary-table table, .salary-table tbody { display: block; }
   .salary-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .salary-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 12px; border-bottom: 1px solid var(--line); }
@@ -221,3 +221,5 @@ dialog footer { justify-content: flex-end; border-top: 1px solid var(--line); }
   .salary-table td:first-child, .salary-table td:last-child { grid-column: 1 / -1; }
   .salary-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px; color: var(--muted); }
 }
+
+.loan-help { margin-top: 8px; }

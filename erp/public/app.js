@@ -110,11 +110,11 @@ function table(columns, rows, empty) {
 const actionsFor = (type, id) => `<div class="row-actions">${button(`${type}:edit:${id}`, 'Edit', true)}${button(`${type}:delete:${id}`, 'Delete', true)}</div>`;
 function employees() {
   return header('Employees', `${state.employees.length} employee records · Active and inactive`, button('employees:new', 'Add employee')) +
-    table(['Employee', 'Status', 'Monthly salary', 'Join date', 'Leave quota', 'Documents', 'Actions'],
+    table(['Employee', 'Status', 'Monthly salary', 'Loan remaining', 'Join date', 'Leave quota', 'Documents', 'Actions'],
       state.employees.map(e => `<tr><td><div class="person">${e.photo
         ? `<img src="/api/employees/${e.id}/photo" alt="" width="38" height="38" loading="lazy">`
         : `<span class="initials" aria-hidden="true">${escape(e.firstName[0] + e.lastName[0])}</span>`}<strong>${escape(e.firstName + ' ' + e.lastName)}</strong></div></td>
-        <td><span class="status ${e.status.toLowerCase()}">${e.status}</span></td><td>${pkr(e.salary)}</td><td>${e.joinDate}</td><td>${e.leaveQuota} days</td>
+        <td><span class="status ${e.status.toLowerCase()}">${e.status}</span></td><td>${pkr(e.salary)}</td><td>${pkr(e.loanRemaining ?? 0)}</td><td>${e.joinDate}</td><td>${e.leaveQuota} days</td>
         <td class="files">${documentTypes.slice(1).filter(([key]) => e[key]).map(([key, label]) => `<a href="/api/employees/${e.id}/${key}" target="_blank" rel="noopener">${label}</a>`).join('') || 'None'}</td>
         <td>${actionsFor('employees', e.id)}</td></tr>`), 'No employee records yet.');
 }
@@ -227,7 +227,13 @@ function bankEditor(action, id) {
 }
 
 const salaryFields = [['salary', 'Total salary'], ['bonus', 'Bonus'], ['loan', 'Loan deduction']];
-const salaryNet = values => Number(values.salary) + Number(values.bonus) - Number(values.loan);
+function payoutPreview(values, available) {
+  const net = Number(values.salary) + Number(values.bonus) - Number(values.loan);
+  const remaining = available - Number(values.loan);
+  const error = net < 0 ? 'Loan deduction cannot exceed salary plus bonus.'
+    : remaining < 0 ? 'Loan deduction cannot exceed the outstanding loan balance.' : '';
+  return { net, remaining, error };
+}
 function salaryPage() {
   const { legacy, paid, pending } = state.salaries;
   const rows = [
@@ -243,25 +249,29 @@ function salaryPage() {
   if (!rows.length) return heading + '<div class="card empty"><p>No active employees or recorded salary payments for this month.</p></div>';
 
   return heading + `<div class="card table-wrap salary-table" role="region" aria-label="Salary payments">
-    <table><thead><tr>${['Employee', 'Total salary', 'Bonus', 'Loan deduction', 'Actual transferred', 'Action'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
+    <table><thead><tr>${['Employee', 'Total salary', 'Bonus', 'Loan deduction', 'Loan remaining', 'Actual transferred', 'Action'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>
     <tbody>${rows.map(row => {
       const form = 'payout-' + row.employee;
       const draft = payoutDrafts.get(month.value + ':' + row.employee);
       const values = draft && draft.revision === row.revision ? draft.values : row;
       const locked = Boolean(legacy);
-      const net = salaryNet(values);
-      return `<tr data-payout-row>
-        <td><strong>${escape(row.name)}</strong><small>${row.date ? 'Paid · ' + row.date : legacy ? 'Covered by monthly payroll' : 'Pending'}</small></td>
+      const loanRemaining = row.loanRemaining ?? 0;
+      const available = loanRemaining + row.loan;
+      const { net, remaining, error } = payoutPreview(values, available);
+      return `<tr data-payout-row data-available-loan="${available}">
+        <td><strong>${escape(row.name)}</strong><small>${row.date ? 'Paid · ' + row.date : legacy ? 'Covered by monthly payroll' : 'Pending'}</small>
+          ${row.loanAmount ? `<small>Total loan issued ${pkr(row.loanAmount)}</small>` : ''}</td>
         ${salaryFields.map(([key, label]) => `<td data-label="${label}">${locked
           ? pkr(values[key])
           : `<input form="${form}" type="number" name="${key}" inputmode="numeric" min="0" max="1000000000000" step="1" required aria-label="${label} for ${escape(row.name)}" value="${escape(values[key])}">`}</td>`).join('')}
-        <td data-label="Actual transferred"><output form="${form}" data-net>${locked ? '—' : net < 0 ? 'Invalid deduction' : pkr(net)}</output></td>
+        <td data-label="Loan remaining"><output form="${form}" data-loan-balance>${locked ? pkr(loanRemaining) : error ? '—' : pkr(remaining)}</output></td>
+        <td data-label="Actual transferred"><output form="${form}" data-net>${locked ? '—' : error ? '—' : pkr(net)}</output></td>
         <td><form id="${form}" data-payout="${row.employee}">
           <button type="submit"${row.date ? ' class="quiet"' : ''}${locked || !row.date && !state.bank.opening ? ' disabled' : ''}>${row.date ? 'Save correction' : 'Pay'}</button>
         </form></td>
       </tr>`;
     }).join('')}</tbody></table>
-  </div><p class="footnote">Actual transferred is total salary plus bonus minus loan deduction. Pay records a bank deduction for the transfer you made.</p>`;
+  </div><p class="footnote">Loan remaining shows the balance after the entered deduction. Pay records the transfer and applies the deduction to the employee loan.</p>`;
 }
 
 function payoutValues(form) {
@@ -273,10 +283,10 @@ view.addEventListener('input', event => {
   if (!form?.dataset.payout) return;
   const row = form.closest('[data-payout-row]');
   const values = payoutValues(form);
-  const net = salaryNet(values);
-  const loan = form.elements.namedItem('loan');
-  loan.setCustomValidity(net < 0 ? 'Loan deduction cannot exceed salary plus bonus.' : '');
-  row.querySelector('[data-net]').textContent = net < 0 ? 'Invalid deduction' : pkr(net);
+  const { net, remaining, error } = payoutPreview(values, Number(row.dataset.availableLoan));
+  form.elements.namedItem('loan').setCustomValidity(error);
+  row.querySelector('[data-net]').textContent = error ? '—' : pkr(net);
+  row.querySelector('[data-loan-balance]').textContent = error ? '—' : pkr(remaining);
   const employee = Number(form.dataset.payout);
   const revision = state.salaries.paid.find(payment => payment.employee === employee)?.revision;
   payoutDrafts.set(month.value + ':' + employee, {
@@ -294,10 +304,10 @@ view.addEventListener('submit', event => {
   const payee = previous ?? state.salaries.pending.find(row => row.id === employee);
   const reportingMonth = month.value;
   const values = payoutValues(form);
-  const net = salaryNet(values);
-  if (net < 0) {
+  const { net, remaining, error } = payoutPreview(values, Number(form.closest('[data-payout-row]').dataset.availableLoan));
+  if (error) {
     const loan = form.elements.namedItem('loan');
-    loan.setCustomValidity('Loan deduction cannot exceed salary plus bonus.');
+    loan.setCustomValidity(error);
     loan.reportValidity();
     return;
   }
@@ -308,7 +318,7 @@ view.addEventListener('submit', event => {
     ? `<p>Change the recorded transfer for ${escape(payee.name)} from ${pkr(previous.transferred)} to ${pkr(net)}. The original bank deduction will be updated.</p>`
     : `<p>Record a ${pkr(net)} salary payment to ${escape(payee.name)} and deduct it from the Qualitx bank ledger.</p>` +
       input('date', 'Payment date', paymentDate, 'date', `required min="${earliest}"`);
-  openEditor(title, detail, async data => {
+  openEditor(title, detail + (payee.loanAmount ? `<p>Loan remaining after this payment ${pkr(remaining)}.</p>` : ''), async data => {
     await api(`salary-payouts/${reportingMonth}/${employee}`, previous ? 'PUT' : 'POST',
       previous ? { ...values, revision: previous.revision } : { ...values, date: data.get('date') });
     payoutDrafts.delete(reportingMonth + ':' + employee);
@@ -362,7 +372,10 @@ function employeeEditor(record) {
     ${input('joinDate','Join date',e.joinDate ?? isoToday(),'date')}
     ${input('leaveQuota','Leave quota (days)',e.leaveQuota,'number','required min="0" max="365" step="1"')}
     ${select('status','Status',['Active','Inactive'],e.status ?? 'Active')}
-    </div><fieldset><legend>Employee images</legend><p class="muted">JPEG, PNG, or WebP · Up to 5 MB each</p>
+    </div><fieldset><legend>Employee loan</legend>
+    ${input('loanAmount','Loan amount (PKR)',e.loanAmount ?? 0,'number','required min="0" max="1000000000000" step="1"')}
+    <p class="muted loan-help">Enter the total issued, including any amount already repaid. Current balance ${pkr(e.loanRemaining ?? 0)}.</p>
+    </fieldset><fieldset><legend>Employee images</legend><p class="muted">JPEG, PNG, or WebP · Up to 5 MB each</p>
     ${state.demo ? '<p class="muted">CNIC uploads are disabled in this demo.</p>' : ''}
     ${documentTypes.map(([key,label]) => `<div class="upload"><label>${label}<input type="file" name="${key}" accept="image/jpeg,image/png,image/webp"${state.demo && key !== 'photo' ? ' disabled' : ''}></label>
       ${e[key] ? `<label class="checkbox"><input type="checkbox" name="remove-${key}">Remove current image</label>` : ''}</div>`).join('')}</fieldset>`;
@@ -370,6 +383,7 @@ function employeeEditor(record) {
     const payload = Object.fromEntries(['firstName','lastName','joinDate','status'].map(key => [key,data.get(key)]));
     payload.salary = Number(data.get('salary'));
     payload.leaveQuota = Number(data.get('leaveQuota'));
+    payload.loanAmount = Number(data.get('loanAmount'));
     for (const [key] of documentTypes) {
       const file = data.get(key);
       if (file?.size && data.has('remove-' + key)) throw new Error('Choose either replacement or removal for each image.');
