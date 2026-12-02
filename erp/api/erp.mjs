@@ -1,5 +1,6 @@
 import { createERP } from '../application.mjs';
-import { hostedDatabase } from '../database.mjs';
+import { createClient } from '@libsql/client/web';
+import { adaptLibsql } from '../libsql-database.mjs';
 
 let ready;
 
@@ -8,7 +9,7 @@ async function initialize() {
   if (!TURSO_DATABASE_URL || !TURSO_AUTH_TOKEN || !ERP_ORIGIN) throw new Error('Configure ERP_ORIGIN and Turso production credentials.');
   const databaseUrl = new URL(TURSO_DATABASE_URL);
   if (!['libsql:', 'https:', 'wss:'].includes(databaseUrl.protocol)) throw new Error('Use a remote Turso database.');
-  const db = await hostedDatabase({ url: TURSO_DATABASE_URL, authToken: TURSO_AUTH_TOKEN });
+  const db = adaptLibsql(createClient({ url: TURSO_DATABASE_URL, authToken: TURSO_AUTH_TOKEN }));
   return createERP({
     db,
     hosted: true,

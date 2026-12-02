@@ -4,6 +4,7 @@
 !accounting.mjs
 !application.mjs
 !database.mjs
+!libsql-database.mjs
 !schema.mjs
 !document-crypto.mjs
 !container-start.sh
