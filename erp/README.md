@@ -65,6 +65,7 @@ Create a dedicated Vercel project in the Qualitx team and link it to the `erp` b
 | Setting | Value |
 | --- | --- |
 | `ERP_ORIGIN` | `https://erp.qualitxinc.com` |
+| `ERP_ALTERNATE_ORIGIN` | Optional secondary origin such as `https://qualitx-erp.vercel.app` |
 | `ERP_ADMIN_PASSWORD` | A private administrator password with 16–512 characters |
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |

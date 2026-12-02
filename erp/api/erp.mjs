@@ -14,7 +14,7 @@ async function initialize() {
     db,
     hosted: true,
     origin: ERP_ORIGIN,
-    previewOrigin: process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : undefined,
+    previewOrigin: process.env.ERP_ALTERNATE_ORIGIN || (process.env.VERCEL_URL ? 'https://' + process.env.VERCEL_URL : undefined),
   });
 }
 
