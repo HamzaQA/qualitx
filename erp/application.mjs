@@ -89,12 +89,12 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     setSessionCookie(response, token, sessionMaxAge);
   }
   const assets = {
-    '/': ['index.html', 'text/html; charset=utf-8'],
-    '/login': ['login.html', 'text/html; charset=utf-8'],
-    '/login.js': ['login.js', 'application/javascript; charset=utf-8'],
-    '/style.css': ['style.css', 'text/css; charset=utf-8'],
-    '/qualitx-mark.png': ['qualitx-mark.png', 'image/png'],
-    '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
+    '/': [() => readFileSync(new URL('./public/index.html', import.meta.url)), 'text/html; charset=utf-8'],
+    '/login': [() => readFileSync(new URL('./public/login.html', import.meta.url)), 'text/html; charset=utf-8'],
+    '/login.js': [() => readFileSync(new URL('./public/login.js', import.meta.url)), 'application/javascript; charset=utf-8'],
+    '/style.css': [() => readFileSync(new URL('./public/style.css', import.meta.url)), 'text/css; charset=utf-8'],
+    '/qualitx-mark.png': [() => readFileSync(new URL('./public/qualitx-mark.png', import.meta.url)), 'image/png'],
+    '/app.js': [() => readFileSync(new URL('./public/app.js', import.meta.url)), 'application/javascript; charset=utf-8'],
   };
   class RequestError extends Error {
     constructor(message, status = 400) { super(message); this.status = status; }
@@ -363,9 +363,10 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
         return send(401, { error: 'ERP sign-in required.' });
       }
       if (method === 'GET' && Object.hasOwn(assets, path)) {
-        const [file, mime] = assets[path];
+        const [read, mime] = assets[path];
+        const content = read();
         response.writeHead(200, { 'Content-Type': mime });
-        return response.end(readFileSync(new URL('./public/' + file, import.meta.url)));
+        return response.end(content);
       }
       if (method === 'GET' && path === '/api/state') return send(200, await db.transaction(() => state(url.searchParams.get('month') ?? '', user), 'read'));
       if (user.role !== 'admin' && !(method === 'POST' && (path === '/api/expenses' || path === '/api/income'))) {
