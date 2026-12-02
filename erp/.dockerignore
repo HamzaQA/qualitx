@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!server.mjs
+!accounting.mjs
+!document-crypto.mjs
+!container-start.sh
+!public/
+!public/**

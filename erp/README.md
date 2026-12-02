@@ -41,3 +41,19 @@ Use **Salary Payout** to record payments for the selected reporting month. The p
 ### Employee loans
 
 Set the employee's Loan amount to the total issued in PKR, including amounts already repaid. For example, after issuing another PKR 5,000, increase the total issued by PKR 5,000. Loan remaining is the total issued less loan deductions from recorded salary payouts. The payout page previews the remaining balance, and paying a salary or correcting a past deduction updates it. Existing deductions are preserved and treated as fully repaid amounts when a loan is first initialized, so enter any outstanding amount on top of those prior deductions.
+
+## Container deployment for erp.qualitxinc.com
+
+The Dockerfile in this directory runs the ERP as a service with a mounted SQLite database. For Railway, use the `erp` Git branch, set the service root to `/erp`, and attach a persistent volume at `/data`. Configure the service as a single instance with a `/healthz` health check. Set `ERP_ORIGIN=https://erp.qualitxinc.com`, `ERP_ADMIN_PASSWORD`, and `ERP_DOCUMENT_KEY` in the host's secret settings. The image uses the host's `PORT` by default. Its startup script prepares volume permissions and runs Node as the unprivileged `node` user.
+
+Add `erp.qualitxinc.com` as the service's custom domain. Replace the `erp` CNAME in your DNS provider using the service's generated value and add its domain verification TXT record. Use the DNS values supplied by the hosting provider for the new service.
+
+### Bring over existing local records
+
+Create a production-format copy on the local machine with the same `ERP_DOCUMENT_KEY` that the hosted service will use:
+
+```sh
+node erp/export-demo.mjs erp/.data/demo-4176.sqlite erp/.data/erp.sqlite
+```
+
+The export keeps the demo database intact and encrypts the uploaded photos in the copy. Transfer the copy privately to the persistent volume as `/data/erp.sqlite` before starting the production service with those records. The export rejects an existing destination. Run a backup before replacing any hosted database and keep database copies out of Git and container images. The configured production admin password governs the primary account. Additional users retain their existing credentials and roles.

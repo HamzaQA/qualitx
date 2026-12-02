@@ -1,15 +1,18 @@
 import { createServer } from 'node:http';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { bankRecipient, monthlySettlement, partners } from './accounting.mjs';
+import { encryptDocument, decryptDocument } from './document-crypto.mjs';
 
 const demo = process.argv.includes('--demo');
-const password = process.env.ERP_ADMIN_PASSWORD ?? (demo ? 'QualitxDemo!2026' : undefined);
+const samplePassword = 'QualitxDemo!2026';
+const password = process.env.ERP_ADMIN_PASSWORD ?? (demo ? samplePassword : undefined);
 const secret = process.env.ERP_DOCUMENT_KEY;
-const port = Number(process.env.ERP_PORT || 4174);
+const port = Number(process.env.ERP_PORT || process.env.PORT || 4174);
+const bindHost = demo ? '127.0.0.1' : (process.env.ERP_BIND_HOST || '127.0.0.1');
 const origin = process.env.ERP_ORIGIN || `http://127.0.0.1:${port}`;
 const originURL = new URL(origin);
 const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(originURL.hostname);
@@ -18,8 +21,13 @@ if (!loopback && originURL.protocol !== 'https:') throw new Error('Use an HTTPS 
 if (!password || password.length < 16 || password.length > 512 || (!demo && !/^[a-f0-9]{64}$/i.test(secret ?? ''))) {
   throw new Error('Set ERP_ADMIN_PASSWORD (16–512 characters) and ERP_DOCUMENT_KEY (64 hex characters for private mode).');
 }
+if (!demo && password === samplePassword) throw new Error('Set a private administrator password.');
 const key = demo ? null : Buffer.from(secret, 'hex');
-const directory = process.env.ERP_DATA_DIR || fileURLToPath(new URL('./.data/', import.meta.url));
+const directory = process.env.ERP_DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || fileURLToPath(new URL('./.data/', import.meta.url));
+if (process.env.RAILWAY_ENVIRONMENT_ID &&
+    (!process.env.RAILWAY_VOLUME_MOUNT_PATH || resolve(directory) !== resolve(process.env.RAILWAY_VOLUME_MOUNT_PATH))) {
+  throw new Error('Mount a persistent volume at ERP_DATA_DIR before starting the ERP on Railway.');
+}
 process.umask(0o077);
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(resolve(directory, demo ? `demo-${port}.sqlite` : 'erp.sqlite'));
@@ -246,22 +254,6 @@ function image(value, kind) {
   if (!matchesMime[mime]) throw new RequestError('Image contents do not match the file format.');
   return { mime, data };
 }
-function encrypt(data, employee, kind) {
-  if (demo) return data;
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, nonce);
-  cipher.setAAD(Buffer.from(`${employee}:${kind}`));
-  const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
-  return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]);
-}
-function decrypt(payload, employee, kind) {
-  if (demo) return payload;
-  const bytes = Buffer.from(payload);
-  const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
-  cipher.setAAD(Buffer.from(`${employee}:${kind}`));
-  cipher.setAuthTag(bytes.subarray(12, 28));
-  return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]);
-}
 function requireRow(table, id) {
   if (!db.prepare(`SELECT id FROM ${table} WHERE id=?`).get(id)) throw new RequestError('Record not found.', 404);
 }
@@ -304,7 +296,7 @@ function saveEmployee(body, id) {
     if (loan !== undefined) saveLoanAmount(id, loan);
     for (const [kind, file] of files) {
       if (file === null) db.prepare('DELETE FROM documents WHERE employee=? AND kind=?').run(id, kind);
-      if (file) db.prepare('INSERT OR REPLACE INTO documents VALUES(?,?,?,?)').run(id, kind, file.mime, encrypt(file.data, id, kind));
+      if (file) db.prepare('INSERT OR REPLACE INTO documents VALUES(?,?,?,?)').run(id, kind, file.mime, demo ? file.data : encryptDocument(key, file.data, id, kind));
     }
     return { id };
   });
@@ -435,6 +427,7 @@ createServer(async (request, response) => {
     const url = new URL(request.url, origin);
     const method = request.method;
     const path = url.pathname;
+    if (method === 'GET' && path === '/healthz') return send(200, { ok: true });
     const token = sessionToken(request);
     const user = sessionUser(token);
     if (method === 'POST' && path === '/api/login') {
@@ -477,7 +470,7 @@ createServer(async (request, response) => {
       const [, employee, kind] = file;
       const row = db.prepare('SELECT mime,payload FROM documents WHERE employee=? AND kind=?').get(employee, kind);
       if (!row) return send(404, { error: 'Image not found.' });
-      const data = decrypt(row.payload, employee, kind);
+      const data = demo ? row.payload : decryptDocument(key, row.payload, employee, kind);
       response.writeHead(200, { 'Content-Type': row.mime });
       return response.end(data);
     }
@@ -565,4 +558,4 @@ createServer(async (request, response) => {
     if (!(error instanceof RequestError)) console.error('ERP request failed:', error.code ?? error.name);
     send(error.status ?? 500, { error: error.status ? error.message : 'Unable to complete the request.' });
   }
-}).listen(port, '127.0.0.1', () => console.log(`Qualitx ERP listening at ${origin}${demo ? ' (demo)' : ''}`));
+}).listen(port, bindHost, () => console.log(`Qualitx ERP listening at ${origin}${demo ? ' (demo)' : ''}`));
