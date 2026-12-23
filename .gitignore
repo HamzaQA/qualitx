@@ -1,3 +1,9 @@
 dist/
 node_modules/
 .DS_Store
+
+/erp/.data/
+
+.vercel/
+/erp/.env*
+/.env*

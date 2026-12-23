@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Qualitx ERP</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <a href="#overview" class="brand">
+          <img src="/qualitx-mark.png" width="40" height="40" alt="">
+          <span>Qualitx <small>ERP</small></span>
+        </a>
+        <button type="button" id="workspace-menu" class="menu-button" aria-expanded="false" aria-controls="workspace-nav">Menu</button>
+      </div>
+      <nav id="workspace-nav" aria-label="Workspace">
+        <div class="nav-group">
+          <p>Workspace</p>
+          <a href="#overview" hidden><span class="nav-icon grid-icon" aria-hidden="true"></span>Overview</a>
+          <a href="#employees" hidden><span class="nav-icon people-icon" aria-hidden="true"></span>Employees</a>
+        </div>
+        <div class="nav-group">
+          <p>Finance</p>
+          <a href="#salary" hidden><span class="nav-icon payroll-icon" aria-hidden="true"></span>Salary Payout</a>
+          <a href="#expenses"><span class="nav-icon expense-icon" aria-hidden="true"></span>Expenses</a>
+          <a href="#income"><span class="nav-icon income-icon" aria-hidden="true"></span>Income</a>
+          <a href="#bank" hidden><span class="nav-icon bank-icon" aria-hidden="true"></span>Bank Account</a>
+        </div>
+        <div class="nav-group">
+          <p>Administration</p>
+          <a href="#users" hidden><span class="nav-icon users-icon" aria-hidden="true"></span>Users</a>
+        </div>
+      </nav>
+    </aside>
+    <main id="main">
+      <header class="topbar">
+        <div class="reporting-period">
+          <label for="month">Reporting month</label>
+          <input type="month" id="month">
+          <p id="mode" hidden>Local demo</p>
+        </div>
+        <div class="account-controls">
+          <div class="account" id="account-label" hidden>
+            <span id="account-avatar" class="account-avatar" aria-hidden="true"></span>
+            <span><strong id="account-name"></strong><small id="account-role"></small></span>
+          </div>
+          <button type="button" id="sign-out" class="quiet">Sign out</button>
+        </div>
+      </header>
+      <div class="page">
+        <p id="notice" role="status" hidden></p>
+        <section id="view"><p role="status">Loading workspace…</p></section>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog">
+    <form id="editor">
+      <header><h2 id="dialog-title"></h2><button type="button" class="quiet" id="cancel-top" aria-label="Close dialog">×</button></header>
+      <div id="fields"></div>
+      <p class="error" id="form-error" role="alert" hidden></p>
+      <footer><button type="button" class="quiet" id="cancel">Cancel</button><button type="submit" id="submit">Save</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

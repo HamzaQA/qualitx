@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "ignoreCommand": "test -n \"$VERCEL_GIT_PREVIOUS_SHA\" && git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- .",
+  "buildCommand": "node --check api/erp.mjs && node build-vercel.mjs",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/erp.mjs": { "includeFiles": "public/**/*", "maxDuration": 30 }
+  },
+  "routes": [
+    { "src": "/(.*)", "dest": "/api/erp?__erp_path=$1" }
+  ]
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Employee details · Qualitx</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/employee-form.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-layout">
+    <div class="login-brand">
+      <div class="brand">
+        <img src="/qualitx-mark.png" width="36" height="36" alt="">
+        <span>Qualitx</span>
+      </div>
+      <h2>Employee onboarding</h2>
+      <p>Your submission goes to your Qualitx ERP employee record.</p>
+    </div>
+    <section class="login-form-panel" aria-labelledby="intake-title">
+      <h1 id="intake-title">Employee details</h1>
+      <p id="intake-status" class="login-hint" role="status">Checking your link…</p>
+      <form id="intake-form" class="intake-form" hidden>
+        <label>First name<input name="firstName" autocomplete="given-name" maxlength="80" required></label>
+        <label>Last name<input name="lastName" autocomplete="family-name" maxlength="80" required></label>
+        <label id="join-date-field" hidden>Join date<input name="joinDate" type="date" disabled></label>
+        <fieldset>
+          <legend>Optional images</legend>
+          <p id="image-hint" class="muted"></p>
+          <label>Employee photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+          <div id="identity-images" hidden>
+            <label>CNIC front<input type="file" name="cnicFront" accept="image/jpeg,image/png,image/webp"></label>
+            <label>CNIC back<input type="file" name="cnicBack" accept="image/jpeg,image/png,image/webp"></label>
+          </div>
+        </fieldset>
+        <p id="login-error" role="alert" hidden></p>
+        <button type="submit">Submit details</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>
