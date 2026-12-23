@@ -31,7 +31,7 @@ const payoutDrafts = new Map();
 
 month.value = isoToday().slice(0, 7);
 let selectedMonth = month.value;
-const allowedViews = () => state?.user.role === 'admin' ? adminViews : ledgerViews;
+const allowedViews = () => state?.user.role === 'admin' ? adminViews.filter(page => page !== 'personal' || state.personalLoans) : ledgerViews;
 const monthLabel = (value = month.value) => new Intl.DateTimeFormat('en-PK', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(value + '-01T00:00:00Z'));
 
 async function api(path, method = 'GET', body) {
@@ -258,7 +258,7 @@ function bankPage() {
       <p>Income received by a partner counts here once a deposit to Qualitx is recorded.</p>`
       : `<p>${bank.opening ? `The opening date is ${bank.opening.date}.` : 'Set the initial balance and opening date to start tracking.'}</p>`}
     </article>
-    ${loanPanel(bank)}
+    ${bank.loans ? loanPanel(bank) : ''}
     <details class="card breakdown bank-section bank-planning">
       <summary>Monthly settlement and salary planning · ${escape(monthLabel())}</summary>
       <p>${payrollNote}</p>${payrollAction}

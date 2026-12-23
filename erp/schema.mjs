@@ -9,8 +9,8 @@ async function schemaVersion(db) {
 
 export async function initializeDatabase(db, { allowMigrations = true } = {}) {
   const version = await schemaVersion(db);
-  if (version >= 5) return;
-  if (!allowMigrations) throw new Error('ERP schema version 5 is required. Hosted startup cannot run migrations.');
+  if (version >= 5 || (!allowMigrations && version >= 3)) return version;
+  if (!allowMigrations) throw new Error('ERP schema version 3 is required. Hosted startup cannot run migrations.');
   if (version < 1) await initializeBaseSchema(db);
   if (version < 3) await migrateDonations(db);
   if (version < 4) await db.transaction(async () => {
@@ -30,6 +30,7 @@ export async function initializeDatabase(db, { allowMigrations = true } = {}) {
       voidReason TEXT, voidBy TEXT
     ); INSERT OR IGNORE INTO erp_schema VALUES(5);`);
   });
+  return 5;
 }
 
 async function migrateDonations(db) {

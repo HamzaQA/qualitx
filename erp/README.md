@@ -88,7 +88,7 @@ Both Vercel projects deploy from GitHub `main`. The website project (`qualitx`) 
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |
 
-Hosted startup checks for schema version 5 or later and never runs migrations. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
+Hosted startup requires schema version 3 or later and never runs migrations. Partner loans require version 4 and personal loans require version 5. Earlier schemas hide the corresponding pages and reject entry requests. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
 
 The hosted app stores records, session tokens, and sign-in limits in Turso so they work across Vercel instances. Image uploads on Vercel accept files up to 1 MB each. The maximum protects the combined photo and CNIC upload from the function request-size limit. Image data stays encrypted and is served through authenticated employee document routes.
 

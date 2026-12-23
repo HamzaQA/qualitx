@@ -11,8 +11,8 @@ for (const version of [0, 1, 2, 3, 4, 5]) {
       },
     };
     const startup = initializeDatabase(db, { allowMigrations: false });
-    if (version < 5) await assert.rejects(startup, /cannot run migrations/);
-    else await startup;
+    if (version < 3) await assert.rejects(startup, /cannot run migrations/);
+    else assert.equal(await startup, version);
   });
 }
 
@@ -23,7 +23,7 @@ test('upgrading version 3 preserves existing balances and creates an empty partn
     INSERT INTO erp_schema VALUES(3);
     CREATE TABLE bank_opening(id INTEGER PRIMARY KEY, date TEXT, amount INTEGER);
     INSERT INTO bank_opening VALUES(1,'2025-01-01',125000);`);
-  await assert.rejects(initializeDatabase(db,{allowMigrations:false}), /cannot run migrations/);
+  assert.equal(await initializeDatabase(db,{allowMigrations:false}),3);
   assert.equal((await db.get('SELECT MAX(version) AS v FROM erp_schema')).v,3);
   await initializeDatabase(db);
   await initializeDatabase(db,{allowMigrations:false});

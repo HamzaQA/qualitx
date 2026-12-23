@@ -7,13 +7,21 @@ import { createERP } from './application.mjs';
 import { salaryBreakdown } from './employee-pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
 
-async function setup(t) {
+import { initializeDatabase } from './schema.mjs';
+
+async function setup(t, hosted = false) {
   const db = localDatabase(':memory:');
+  if (hosted) {
+    await initializeDatabase(db);
+    await db.exec(`DROP TABLE partner_loans; DROP TABLE personal_loans;
+      DELETE FROM erp_schema WHERE version>3;
+      INSERT INTO bank_opening VALUES(1,'2025-01-01',125000);`);
+  }
   const server = createServer().listen(0,'127.0.0.1');
   t.after(() => server.close());
   await once(server,'listening');
   const origin = 'http://127.0.0.1:' + server.address().port;
-  server.on('request',await createERP({db,demo:true,origin}));
+  server.on('request',await createERP({db,demo:true,origin,hosted}));
   const request = async (path,method='GET',body,cookie='') => fetch(origin+'/api/'+path,{
     method, headers: {cookie,origin,'Content-Type':'application/json'},body:JSON.stringify(body),
   });
@@ -124,4 +132,17 @@ test('personal loans in both directions stay separate from company finances', as
   const limited = await login('limited',password);
   assert.equal((await limited('personal/loans','POST',{})).status,403);
   assert.equal((await (await limited(state)).json()).personalLoans,undefined);
+});
+
+test('hosted version 3 serves bank balances without creating or using loan tables', async t => {
+  const {db,admin} = await setup(t,true);
+  const result = await (await admin(state)).json();
+  assert.equal(result.bank.currentBalance,125000);
+  assert.equal(result.bank.loans,null);
+  assert.equal(result.personalLoans,null);
+  for (const endpoint of ['bank','personal']) {
+    assert.equal((await admin(endpoint+'/loans','POST',{})).status,409);
+  }
+  assert.equal((await db.get('SELECT MAX(version) AS v FROM erp_schema')).v,3);
+  assert.deepEqual(await db.all("SELECT name FROM sqlite_schema WHERE name IN ('personal_loans','partner_loans')"),[]);
 });

@@ -19,7 +19,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
   }
   if (!demo && password === samplePassword) throw new Error('Set a private administrator password.');
   const key = demo ? null : Buffer.from(secret, 'hex');
-  await initializeDatabase(db, { allowMigrations: !hosted });
+  const schema = await initializeDatabase(db, { allowMigrations: !hosted });
   const payers = [bankRecipient, ...partners];
   const categories = [
     'Internet', 'Electricity', 'Grocery', 'Food', 'Gas', 'Commitee', 'Chairs Sale/Purchase',
@@ -335,7 +335,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     const opening = await db.get('SELECT date, amount FROM bank_opening WHERE id=1');
     const payroll = salaries.legacy;
     const transfers = await db.all('SELECT * FROM bank_transfers WHERE month=? ORDER BY date,id', month);
-    const loans = await db.all('SELECT * FROM partner_loans ORDER BY date DESC,id DESC');
+    const loans = schema >= 4 ? await db.all('SELECT * FROM partner_loans ORDER BY date DESC,id DESC') : null;
     if (!opening) return { loans, opening, payroll, transfers, today, currentBalance: null, currentTotals: null, movements: [] };
 
     const movements = await db.all(`
@@ -345,8 +345,8 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
       UNION ALL SELECT date, 'Expense',category,-amount*100 FROM expenses WHERE payer='Qualitx'
       UNION ALL SELECT date, 'Payroll',month,-amount*100 FROM payroll
       UNION ALL SELECT date, 'Salary payout',name,-(salary+bonus-loan)*100 FROM salary_payouts
-      UNION ALL SELECT date,kind,partner,CASE WHEN kind='Withdrawal' THEN -amount ELSE amount END
-        FROM partner_loans WHERE voidReason IS NULL AND kind<>'Opening debt'
+      ${schema >= 4 ? `UNION ALL SELECT date,kind,partner,CASE WHEN kind='Withdrawal' THEN -amount ELSE amount END
+        FROM partner_loans WHERE voidReason IS NULL AND kind<>'Opening debt'` : ''}
       UNION ALL SELECT date, 'Partner transfer',partner,amount FROM bank_transfers
       )
       SELECT * FROM activity WHERE date BETWEEN ? AND ? ORDER BY date DESC
@@ -402,7 +402,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     `, datePattern, datePattern);
     return {
       ...ledger, budget, bank, salaries, monthlySalariesPaid,
-      personalLoans: await db.all('SELECT * FROM personal_loans ORDER BY date DESC,id DESC'),
+      personalLoans: schema >= 5 ? await db.all('SELECT * FROM personal_loans ORDER BY date DESC,id DESC') : null,
       donation: { startMonth: donationStartMonth, allocated, spent, remaining: allocated - spent },
       accounts: [primaryAccount, ...(await db.all('SELECT id,username,name,role,active FROM users WHERE id<>0 ORDER BY username'))],
       settlement: monthlySettlement({ month, income, expenses, budget: { ...budget, office }, transfers: bank.transfers }),
@@ -604,6 +604,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
       const loanRoute = /^\/api\/(bank|personal)\/loans(?:\/(\d+)\/void)?$/.exec(path);
       if (method === 'POST' && loanRoute) {
         const personal = loanRoute[1] === 'personal';
+        if (schema < (personal ? 5 : 4)) throw new RequestError('Loan ledger unavailable on this database.', 409);
         const table = personal ? 'personal_loans' : 'partner_loans';
         const body = await jsonBody(request,4096);
         const id = loanRoute[2];
