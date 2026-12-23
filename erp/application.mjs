@@ -1,3 +1,4 @@
+import { employeePDF } from './employee-pdf.mjs';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { bankRecipient, donationAllocatedThrough, donationStartMonth, monthlySettlement, partners, previousMonth } from './accounting.mjs';
@@ -73,15 +74,17 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     }
     const username = typeof credentials.username === 'string' ? credentials.username.trim().toLowerCase() : '';
     const candidate = typeof credentials.password === 'string' ? credentials.password : '';
-    const row = username === primaryAccount.username ? primaryAccount
-      : await db.get('SELECT * FROM users WHERE username=?', username);
-    const expected = row?.id ? Buffer.from(row.passwordHash, 'hex') : primaryHash;
+    const row = await db.get('SELECT * FROM users WHERE username=?', username)
+      ?? (username === primaryAccount.username ? primaryAccount : null);
+    const expected = row?.passwordHash ? Buffer.from(row.passwordHash, 'hex') : primaryHash;
     const supplied = passwordDigest(candidate, row?.salt ?? primarySalt);
     if (!timingSafeEqual(supplied, expected) || !row?.active) {
       throw new RequestError('Incorrect username or password.', 401);
     }
     const token = randomBytes(32).toString('base64url');
     await db.transaction(async () => {
+      const latest = await db.get('SELECT passwordHash,active FROM users WHERE id=?', row.id);
+      if (latest?.passwordHash !== row.passwordHash || latest?.active === 0) throw new RequestError('Please sign in again.', 401);
       await db.run('DELETE FROM erp_login_attempts WHERE peer=?', peer);
       await db.run('DELETE FROM erp_sessions WHERE expires<=? OR token=?', now, sessionToken(request));
       await db.run('INSERT INTO erp_sessions VALUES(?,?,?,?)', hash(token), row.id, now + sessionMaxAge * 1000, row.id ? '' : generation);
@@ -121,14 +124,35 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     }
     const name = string(body.name, 'full name', 100);
     const role = choice(body.role, ['admin','user'], 'role');
+    const { salt, hash } = newPassword(body);
+    const result = await db.run('INSERT OR IGNORE INTO users(username,name,role,salt,passwordHash) VALUES(?,?,?,?,?)', username, name, role, salt, hash);
+    if (!result.changes) throw new RequestError('That username is already in use.', 409);
+    return { id: Number(result.lastInsertRowid) };
+  }
+  function newPassword(body) {
     if (typeof body.password !== 'string' || body.password.length < 16 || body.password.length > 512 || !body.password.trim()) {
       throw new RequestError('Use a password with 16–512 characters.');
     }
     const salt = randomBytes(16).toString('hex');
     const hash = passwordDigest(body.password, salt).toString('hex');
-    const result = await db.run('INSERT OR IGNORE INTO users(username,name,role,salt,passwordHash) VALUES(?,?,?,?,?)', username, name, role, salt, hash);
-    if (!result.changes) throw new RequestError('That username is already in use.', 409);
-    return { id: Number(result.lastInsertRowid) };
+    return { salt, hash };
+  }
+  async function changePassword(user, id, body) {
+    const self = id === user.id;
+    if (!self && (!id || user.role !== 'admin')) throw new RequestError('Access denied.', 403);
+    const { salt, hash } = newPassword(body);
+    await db.transaction(async () => {
+      const row = await db.get('SELECT salt,passwordHash FROM users WHERE id=?', id);
+      if (id && !row) throw new RequestError('Account not found.', 404);
+      if (self) {
+        const current = passwordDigest(String(body.current ?? ''), row?.salt ?? primarySalt);
+        if (!timingSafeEqual(current, row ? Buffer.from(row.passwordHash, 'hex') : primaryHash))
+          throw new RequestError('Current password is incorrect.');
+      }
+      if (row) await db.run('UPDATE users SET salt=?,passwordHash=? WHERE id=?', salt, hash, id);
+      else await db.run("INSERT INTO users VALUES(0,'admin','Primary administrator','admin',1,?,?)", salt, hash);
+      await db.run('DELETE FROM erp_sessions WHERE user_id=?', id);
+    });
   }
   async function setUserActive(id, active, adminId) {
     if (typeof active !== 'boolean') throw new RequestError('Choose a valid status.');
@@ -297,13 +321,22 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
 
+  async function checkPartnerBalance(partner) {
+    const rows = await db.all('SELECT kind,amount FROM partner_loans WHERE partner=? AND voidReason IS NULL ORDER BY date,id', partner);
+    let outstanding = 0;
+    for (const row of rows) {
+      outstanding += row.kind === 'Repayment' ? -row.amount : row.amount;
+      if (outstanding < 0 || !Number.isSafeInteger(outstanding)) throw new RequestError('Check the date and amount. Repayments cannot exceed outstanding debt.');
+    }
+  }
   async function bankState(month, salaries) {
     const today = todayInKarachi();
     const monthEnd = month + '-31';
     const opening = await db.get('SELECT date, amount FROM bank_opening WHERE id=1');
     const payroll = salaries.legacy;
     const transfers = await db.all('SELECT * FROM bank_transfers WHERE month=? ORDER BY date,id', month);
-    if (!opening) return { opening, payroll, transfers, today, currentBalance: null, currentTotals: null, movements: [] };
+    const loans = await db.all('SELECT * FROM partner_loans ORDER BY date DESC,id DESC');
+    if (!opening) return { loans, opening, payroll, transfers, today, currentBalance: null, currentTotals: null, movements: [] };
 
     const movements = await db.all(`
       WITH activity AS (
@@ -312,16 +345,20 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
       UNION ALL SELECT date, 'Expense',category,-amount*100 FROM expenses WHERE payer='Qualitx'
       UNION ALL SELECT date, 'Payroll',month,-amount*100 FROM payroll
       UNION ALL SELECT date, 'Salary payout',name,-(salary+bonus-loan)*100 FROM salary_payouts
+      UNION ALL SELECT date,kind,partner,CASE WHEN kind='Withdrawal' THEN -amount ELSE amount END
+        FROM partner_loans WHERE voidReason IS NULL AND kind<>'Opening debt'
       UNION ALL SELECT date, 'Partner transfer',partner,amount FROM bank_transfers
       )
       SELECT * FROM activity WHERE date BETWEEN ? AND ? ORDER BY date DESC
     `, opening.date, today > monthEnd ? today : monthEnd);
-    const currentTotals = opening.date > today ? null : { income: 0, expenses: 0, salaries: 0, deposits: 0, payouts: 0 };
+    const currentTotals = opening.date > today ? null : { income: 0, expenses: 0, salaries: 0, deposits: 0, payouts: 0, withdrawals: 0, repayments: 0 };
     if (currentTotals) {
       for (const { date, kind, amount } of movements) {
         if (date > today) continue;
         if (kind === 'Income') currentTotals.income += amount;
         else if (kind === 'Expense') currentTotals.expenses -= amount;
+        else if (kind === 'Withdrawal') currentTotals.withdrawals -= amount;
+        else if (kind === 'Repayment') currentTotals.repayments += amount;
         else if (kind === 'Partner transfer') {
           if (amount > 0) currentTotals.deposits += amount;
           else currentTotals.payouts -= amount;
@@ -329,9 +366,9 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
       }
     }
     const currentBalance = currentTotals ? opening.amount + currentTotals.income + currentTotals.deposits
-      - currentTotals.expenses - currentTotals.salaries - currentTotals.payouts : null;
+      - currentTotals.expenses - currentTotals.salaries - currentTotals.payouts + currentTotals.repayments - currentTotals.withdrawals : null;
     return {
-      opening, payroll, transfers, today, currentBalance, currentTotals,
+      loans, opening, payroll, transfers, today, currentBalance, currentTotals,
       movements: movements.filter(row => row.date.startsWith(month)),
     };
   }
@@ -366,7 +403,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     return {
       ...ledger, budget, bank, salaries, monthlySalariesPaid,
       donation: { startMonth: donationStartMonth, allocated, spent, remaining: allocated - spent },
-      accounts: [primaryAccount, ...(await db.all('SELECT id,username,name,role,active FROM users ORDER BY username'))],
+      accounts: [primaryAccount, ...(await db.all('SELECT id,username,name,role,active FROM users WHERE id<>0 ORDER BY username'))],
       settlement: monthlySettlement({ month, income, expenses, budget: { ...budget, office }, transfers: bank.transfers }),
       employees: (await db.all(`SELECT e.*, EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='photo') AS photo,
         EXISTS(SELECT 1 FROM documents WHERE employee=e.id AND kind='cnicFront') AS cnicFront,
@@ -449,6 +486,13 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
         return response.end(content);
       }
       if (method === 'GET' && path === '/api/state') return send(200, await db.transaction(() => state(url.searchParams.get('month') ?? '', user), 'read'));
+      const passwordRoute = /^\/api\/users\/(\d+)\/password$/.exec(path);
+      if (method === 'PUT' && passwordRoute) {
+        const id = integer(Number(passwordRoute[1]), 'account');
+        await changePassword(user, id, await jsonBody(request, 8192));
+        if (id === user.id) setSessionCookie(response, '', 0);
+        return send(200, { changed: true });
+      }
       if (user.role !== 'admin' && !(method === 'POST' && (path === '/api/expenses' || path === '/api/income'))) {
         return send(403, { error: 'Administrator access required.' });
       }
@@ -462,9 +506,53 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
         return send(201, await createUser(await jsonBody(request, 4096)));
       }
       const account = /^\/api\/users\/(\d+)$/.exec(path);
+      if (method === 'PUT' && account) {
+        const id = integer(Number(account[1]), 'account', 1);
+        const body = await jsonBody(request, 4096);
+        const role = choice(body.role, ['admin','user'], 'role');
+        if (id === user.id && role !== user.role) throw new RequestError('You cannot change your own role.');
+        await db.transaction(async () => {
+          const old = await db.get('SELECT role FROM users WHERE id=?', id);
+          if (!old) throw new RequestError('Account not found.', 404);
+          await db.run('UPDATE users SET name=?,role=? WHERE id=?', string(body.name,'name',100), role, id);
+          if (old.role !== role) await db.run('DELETE FROM erp_sessions WHERE user_id=?', id);
+        });
+        return send(200, { updated: true });
+      }
       if (method === 'PATCH' && account) {
         const body = await jsonBody(request, 4096);
         return send(200, await setUserActive(integer(Number(account[1]), 'user ID', 1), body.active, user.id));
+      }
+      const pdf = /^\/api\/employees\/(\d+)\/(experience|salary)$/.exec(path);
+      if (method === 'POST' && pdf) {
+        const body = await jsonBody(request, 4096);
+        const employee = await db.get('SELECT * FROM employees WHERE id=?', pdf[1]);
+        if (!employee) throw new RequestError('Employee not found.', 404);
+        const details = {
+          name: employee.firstName + ' ' + employee.lastName,
+          designation: string(body.designation, 'designation', 100),
+          cnic: string(body.cnic ?? '', 'CNIC', 15, true),
+        };
+        if (details.cnic && !/^\d{5}-\d{7}-\d$/.test(details.cnic)) throw new RequestError('Use CNIC format 12345-1234567-1.');
+        if (pdf[2] === 'experience') {
+          details.start = date(body.start);
+          details.end = body.end ? date(body.end) : null;
+          if (details.start > todayInKarachi() || (details.end && (details.end < details.start || details.end > todayInKarachi())))
+            throw new RequestError('Check employment dates.');
+          details.salary = body.salary == null || body.salary === '' ? null : integer(Number(body.salary), 'salary');
+        } else {
+          const last = validMonth(body.month);
+          const count = integer(Number(body.count), 'months', 1, 3);
+          let first = last;
+          for (let i = 1; i < count; i++) first = previousMonth(first);
+          details.payments = await db.all('SELECT * FROM salary_payouts WHERE employee=? AND month BETWEEN ? AND ? ORDER BY month', employee.id, first, last);
+          if (details.payments.length !== count) throw new RequestError('Choose months with recorded individual salary payouts.');
+        }
+        let bytes;
+        try { bytes = await employeePDF(details); }
+        catch { throw new RequestError('Unable to render PDF. Check text length and use Latin characters.'); }
+        response.writeHead(200, { 'Content-Type':'application/pdf', 'Content-Disposition':'attachment; filename="'+pdf[2]+'-'+employee.id+'.pdf"' });
+        return response.end(Buffer.from(bytes));
       }
       const file = /^\/api\/employees\/(\d+)\/(photo|cnicFront|cnicBack)$/.exec(path);
       if (method === 'GET' && file) {
@@ -506,6 +594,33 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
           return payroll;
         });
         return send(201, payroll);
+      }
+      const voidLoan = /^\/api\/bank\/loans\/(\d+)\/void$/.exec(path);
+      if (method === 'POST' && voidLoan) {
+        const { reason } = await jsonBody(request,4096);
+        await db.transaction(async () => {
+          const row = await db.get('SELECT partner FROM partner_loans WHERE id=? AND voidReason IS NULL', voidLoan[1]);
+          if (!row) throw new RequestError('Entry missing or already voided.',409);
+          await db.run('UPDATE partner_loans SET voidReason=?,voidBy=? WHERE id=?',string(reason,'reason',250),user.username,voidLoan[1]);
+          await checkPartnerBalance(row.partner);
+        });
+        return send(200, { voided:true });
+      }
+      if (method === 'POST' && path === '/api/bank/loans') {
+        const body = await jsonBody(request);
+        const partner = choice(body.partner, partners, 'partner');
+        const kind = choice(body.kind, ['Opening debt','Withdrawal','Repayment'], 'entry type');
+        const when = date(body.date);
+        if (when > todayInKarachi()) throw new RequestError('Use today or an earlier date.');
+        await db.transaction(async () => {
+          const opening = await db.get('SELECT date FROM bank_opening WHERE id=1');
+          if (kind !== 'Opening debt' && (!opening || when < opening.date))
+            throw new RequestError('Set the bank opening date first. Use opening debt for earlier borrowing.');
+          await db.run('INSERT INTO partner_loans(partner,date,kind,amount,note) VALUES(?,?,?,?,?)',
+            partner, when, kind, integer(body.amount,'amount',1), string(body.note ?? '', 'note', 250, true));
+          await checkPartnerBalance(partner);
+        });
+        return send(201, { recorded: true });
       }
       if (method === 'POST' && path === '/api/bank/transfers') {
         const body = await jsonBody(request);

@@ -459,3 +459,40 @@ input:not([type="checkbox"]), select, textarea {
 .intake-form fieldset label { margin-top: 10px; }
 .intake-form input, .employee-link input { width: 100%; }
 .employee-link { padding: 16px; margin-bottom: 16px; }
+
+.record-table button, .record-table .status { white-space: nowrap; overflow-wrap: normal; flex-shrink: 0; }
+.record-table td { overflow-wrap: break-word; }
+.record-table .person { min-width: 158px; }
+.record-table .person strong { overflow-wrap: anywhere; }
+.doc-buttons { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 5px; }
+.doc-buttons button.quiet { padding: 0; min-height: 30px; border: 0; color: var(--accent-ink); text-decoration: underline; }
+.bank-section .loan-cards { grid-template-columns: repeat(auto-fit,minmax(min(100%,340px),1fr)); }
+.loan-history { margin-top: 14px; }
+.loan-history summary { cursor: pointer; padding-block: 10px; font-weight: 650; }
+@media (min-width: 761px) {
+  .record-table td:is([data-label="Amount"],[data-label="Join date"],[data-label="Monthly salary"],[data-label="Loan remaining"],[data-label="Leave quota"]) { white-space: nowrap; }
+  .record-table td[data-label="Description"] { min-width: 105px; max-width: 28ch; overflow-wrap: anywhere; }
+  .record-table :is(th,td) { padding: 11px 9px; }
+  .ledger .row-actions { gap: 5px; }
+}
+@media (max-width: 1480px) {
+  .ledger { grid-template-columns: minmax(0,1fr); }
+  .ledger .breakdown { width: 100%; }
+}
+.record-list { container-type: inline-size; }
+@container (min-width: 580px) and (max-width: 1000px) {
+  .record-table:has(.doc-buttons) :is(table,tbody) { display: block; }
+  .record-table:has(.doc-buttons) thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .record-table:has(.doc-buttons) tr {
+    display: grid;
+    grid-template-columns: repeat(4,minmax(0,1fr));
+    border-top: 1px solid var(--line);
+    padding: 8px;
+  }
+  .record-table:has(.doc-buttons) td { border: 0; padding: 6px; }
+  .record-table:has(.doc-buttons) td:first-child { grid-column: span 2; }
+  .record-table:has(.doc-buttons) td:last-child { grid-column: 1 / -1; display:flex; align-items:center; gap:20px; }
+  .record-table:has(.doc-buttons) td:nth-child(n+3):not(:last-child)::before {
+    content: attr(data-label); display:block; color:var(--muted); font-size:12px;
+  }
+}

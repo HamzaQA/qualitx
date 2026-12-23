@@ -10,3 +10,6 @@
 !container-start.sh
 !public/
 !public/**
+
+!employee-pdf.mjs
+!package*.json

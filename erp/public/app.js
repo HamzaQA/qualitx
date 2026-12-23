@@ -190,7 +190,7 @@ function employees() {
         : `<span class="initials" aria-hidden="true">${escape(e.firstName[0] + e.lastName[0])}</span>`}<strong>${escape(e.firstName + ' ' + e.lastName)}</strong></div></td>
         <td><span class="status ${e.status.toLowerCase()}">${e.status}</span></td><td>${pkr(e.salary)}</td><td>${pkr(e.loanRemaining ?? 0)}</td><td>${e.joinDate}</td><td>${e.leaveQuota} days</td>
         <td class="files">${documentTypes.slice(1).filter(([key]) => e[key]).map(([key, label]) => `<a href="/api/employees/${e.id}/${key}" target="_blank" rel="noopener">${label}</a>`).join('') || 'None'}</td>
-        <td>${actionsFor('employees', e.id)}</td></tr>`), 'No employee records yet.', { title: 'Employee directory', label: 'Search employees' });
+        <td><div class="doc-buttons">${button('pdf:experience:'+e.id,'Experience letter',true)}${button('pdf:salary:'+e.id,'Salary slip',true)}</div>${actionsFor('employees', e.id)}</td></tr>`), 'No employee records yet.', { title: 'Employee directory', label: 'Search employees' });
 }
 function ledger(type) {
   const expense = type === 'expenses';
@@ -248,11 +248,14 @@ function bankPage() {
         ${totals.deposits ? `<div><dt>Partner deposits</dt><dd>+${paisa(totals.deposits)}</dd></div>` : ''}
         <div><dt>Expenses paid by Qualitx</dt><dd>−${paisa(totals.expenses)}</dd></div>
         <div><dt>Salaries paid</dt><dd>−${paisa(totals.salaries)}</dd></div>
+        ${totals.withdrawals ? `<div><dt>Partner withdrawals</dt><dd>−${paisa(totals.withdrawals)}</dd></div>` : ''}
+        ${totals.repayments ? `<div><dt>Loan repayments</dt><dd>+${paisa(totals.repayments)}</dd></div>` : ''}
         ${totals.payouts ? `<div><dt>Partner payouts</dt><dd>−${paisa(totals.payouts)}</dd></div>` : ''}
       </dl>
       <p>Income received by a partner counts here once a deposit to Qualitx is recorded.</p>`
       : `<p>${bank.opening ? `The opening date is ${bank.opening.date}.` : 'Set the initial balance and opening date to start tracking.'}</p>`}
     </article>
+    ${loanPanel(bank)}
     <details class="card breakdown bank-section bank-planning">
       <summary>Monthly settlement and salary planning · ${escape(monthLabel())}</summary>
       <p>${payrollNote}</p>${payrollAction}
@@ -284,6 +287,16 @@ function bankPage() {
 function bankEditor(action, id) {
   const reportingMonth = month.value;
   const bank = state.bank;
+  if (action === 'void') {
+    const row = bank.loans.find(entry => entry.id === Number(id));
+    return openEditor('Void loan entry', `<p>${accountName(row.partner)} · ${row.kind} · ${paisa(row.amount)} · ${row.date}</p>
+      <p>This removes the entry from balances and keeps it in history.</p>` +
+      input('reason','Reason','','text','required maxlength="250"'), async data => {
+        await api('bank/loans/'+id+'/void','POST',{reason:data.get('reason')});
+        return 'Loan entry voided.';
+      },'Void entry');
+  }
+  if (['borrow','repay'].includes(action)) return loanEditor(action,id);
   if (action === 'opening') {
     const opening = bank.opening ?? {};
     openEditor('Initial bank balance', input('date', 'Opening date', opening.date ?? reportingMonth + '-01', 'date') +
@@ -415,15 +428,99 @@ view.addEventListener('submit', event => {
   }, previous ? 'Save correction' : 'Confirm payment');
 });
 
+function passwordEditor(account) {
+  const self = account.id === state.user.id;
+  const attrs = 'required minlength="16" maxlength="512" autocomplete="new-password"';
+  openEditor(self ? 'Change password' : 'Reset password', `
+    <p><strong>${escape(account.username)}</strong> · All sessions for this account will end.</p>
+    ${self ? input('current','Current password','','password','required autocomplete="current-password"') : ''}
+    ${input('password','New password · minimum 16 characters','','password',attrs)}
+    ${input('confirm','Confirm new password','','password',attrs)}`, async data => {
+    if (data.get('password') !== data.get('confirm')) throw new Error('Passwords do not match.');
+    await api('users/' + account.id + '/password','PUT',{current:data.get('current'),password:data.get('password')});
+    if (self) location.replace('/login');
+    return 'Password updated. Sign in with the new password.';
+  }, self ? 'Change and sign out' : 'Reset password');
+}
+document.querySelector('#change-password').onclick = () => {
+  if (state) passwordEditor(state.user);
+};
+
+function loanPanel(bank) {
+  const cards = state.settlement.partners.map(({partner}) => {
+    const entries = bank.loans.filter(row => row.partner === partner && !row.voidReason);
+    const total = kind => entries.reduce((sum,row) => sum + (row.kind === kind ? row.amount : 0),0);
+    const borrowed = total('Withdrawal') + total('Opening debt');
+    const repaid = total('Repayment');
+    return `<article class="card breakdown"><h3>${accountName(partner)}</h3>
+      <dl><div><dt>Borrowed incl. opening debt</dt><dd>${paisa(borrowed)}</dd></div>
+      <div><dt>Repaid</dt><dd>${paisa(repaid)}</dd></div>
+      <div class="settlement-due"><dt>Outstanding</dt><dd>${paisa(borrowed - repaid)}</dd></div></dl>
+      <div class="actions">${button('bank:borrow:'+partner,'Record borrowing',true)}
+      ${borrowed > repaid ? button('bank:repay:'+partner,'Record repayment') : ''}</div></article>`;
+  }).join('');
+  return `<section class="bank-section"><h2>Partner loans</h2>
+    <p class="muted">All dates · Separate from monthly profit settlements and employee loans.</p>
+    <div class="breakdown-grid loan-cards">${cards}</div>
+    <details class="loan-history"><summary>Borrowing and repayment history (${bank.loans.length})</summary>
+    ${table(['Date','Partner','Entry','Note','Amount','Action'], bank.loans.map(row =>
+      `<tr><td>${row.date}</td><td>${accountName(row.partner)}</td><td>${row.kind}</td><td>${escape(row.note || '—')}</td><td>${paisa(row.amount)}</td>
+        <td>${row.voidReason ? 'Voided by '+escape(row.voidBy)+' · '+escape(row.voidReason) : button('bank:void:'+row.id,'Void',true)}</td></tr>`),'No entries yet.')}</details></section>`;
+}
+function loanEditor(action, partner) {
+  const repay = action === 'repay';
+  const kinds = [['Withdrawal','Withdrawal from Qualitx'],['Opening debt','Opening debt · already reflected in bank balance']];
+  openEditor(repay ? 'Record repayment' : 'Record borrowing',
+    `<p><strong>${accountName(partner)}</strong></p>` +
+    (repay ? '<p>Repayment increases the Qualitx bank balance.</p>' :
+      select('kind','Entry type',kinds,null) + '<p class="muted">Use opening debt for money taken before tracking began. It increases the amount owed without deducting cash again.</p>') +
+    input('date','Transaction date',state.bank.today,'date',`required max="${state.bank.today}"`) +
+    input('amount','Amount (PKR)','','number','required min="0.01" step="0.01"') +
+    input('note','Note (optional)','','text','maxlength="250"'), async data => {
+      await api('bank/loans','POST',{...Object.fromEntries(data),partner,kind:repay?'Repayment':data.get('kind'),amount:toPaisa(data.get('amount'))});
+      return 'Partner ledger updated.';
+    },'Record entry');
+}
+
+function documentEditor(employee, kind) {
+  const letter = kind === 'experience';
+  const name = employee.firstName + ' ' + employee.lastName;
+  openEditor(letter ? 'Experience letter' : 'Salary slip',
+    `<p><strong>${escape(name)}</strong> · Qualitx letterhead</p>` +
+    input('designation','Designation','','text','required maxlength="100"') +
+    input('cnic','CNIC (optional)','','text','placeholder="12345-1234567-1" maxlength="15" autocomplete="off"') +
+    (letter ? '<div class="field-grid">' + input('start','Start date',employee.joinDate,'date') +
+      input('end','End date', '', 'date', employee.status === 'Active' ? '' : 'required') + '</div>' +
+      '<p class="muted">Leave the end date blank for current employment.</p>' +
+      input('salary','Monthly salary (PKR) · clear to omit',employee.salary || '','number','min="0" step="1"') :
+      input('month','Last pay period',state.salaries.month,'month') +
+      select('count','Include',['1','2','3'].map(n=>[n,n === '1' ? 'One month' : n+' consecutive months']),'1') +
+      '<p class="muted">Uses recorded salary, bonus and loan deductions for each paid month.</p>'),
+    async data => {
+      const res = await fetch('/api/employees/'+employee.id+'/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(data))});
+      if (!res.ok) throw new Error((await res.json()).error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = (letter ? 'Experience letter' : 'Salary slip') + ' - ' + name + '.pdf';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+      return 'PDF generated.';
+    },'Download PDF');
+}
+
 function usersPage() {
   return header('Users', 'Manage who can sign in to Qualitx ERP.', button('users:new', 'Add user')) +
     table(['Name', 'Username', 'Role', 'Status', 'Action'], state.accounts.map(account => {
       const status = account.active ? 'Active' : 'Disabled';
-      const action = !account.id ? 'Primary account' : account.id === state.user.id ? 'Current account'
-        : button(`users:toggle:${account.id}`, account.active ? 'Disable' : 'Enable', true);
+      const self = account.id === state.user.id;
+      const action = [
+        account.id ? button('users:edit:'+account.id,'Edit',true) : 'Primary account',
+        self || account.id ? button('users:password:'+account.id,self ? 'Change password' : 'Reset password',true) : '',
+        account.id && !self ? button('users:toggle:'+account.id,account.active ? 'Disable' : 'Enable',true) : '',
+      ].join('');
       return `<tr><td><strong>${escape(account.name)}</strong></td><td>${escape(account.username)}</td>
         <td>${roleLabel(account.role)}</td><td><span class="status ${account.active ? 'active' : ''}">${status}</span></td>
-        <td>${action}</td></tr>`;
+        <td><div class="actions">${action}</div></td></tr>`;
     }), 'No ERP accounts yet.', { title: 'Account directory', label: 'Search users' });
 }
 function userEditor(action, id) {
@@ -441,6 +538,16 @@ function userEditor(action, id) {
     return;
   }
   const account = state.accounts.find(row => row.id === Number(id));
+  if (action === 'password') return passwordEditor(account);
+  if (action === 'edit') {
+    const self = account.id === state.user.id;
+    return openEditor('Edit ' + account.username, input('name','Full name',account.name,'text','required maxlength="100"') +
+      (self ? '' : select('role','Role',[['user','ERP User'],['admin','Administrator']],account.role) +
+      '<p class="muted">Changing roles signs this user out. Administrators have full access to payroll, accounts and employee documents.</p>'), async data => {
+        await api('users/'+id,'PUT',{name:data.get('name'),role:data.get('role') ?? account.role});
+        return 'Account updated.';
+      });
+  }
   const next = !account.active;
   const title = next ? 'Enable user' : 'Disable user';
   openEditor(title, `<p>${title} <strong>${escape(account.username)}</strong>?${next ? '' : ' This will sign the user out.'}</p>`, async () => {
@@ -556,6 +663,7 @@ view.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
   if (!target || !state) return;
   const [type, action, id] = target.dataset.action.split(':');
+  if (type === 'pdf') return documentEditor(state.employees.find(e => e.id === Number(id)),action);
   if (type === 'users') {
     userEditor(action, id);
   } else if (type === 'bank') {
@@ -621,6 +729,7 @@ editor.addEventListener('submit', async event => {
   }
 });
 for (const id of ['cancel','cancel-top']) document.querySelector('#' + id).onclick = () => { if (!busy) dialog.close(); };
+dialog.addEventListener('close', () => { fields.replaceChildren(); save = null; });
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 const workspaceMenu = document.querySelector('#workspace-menu');
 const workspaceNav = document.querySelector('#workspace-nav');

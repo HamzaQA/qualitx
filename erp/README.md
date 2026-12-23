@@ -4,7 +4,7 @@ The ERP runs as a separate Node.js 22+ application from this directory. The webs
 
 ## Local preview
 
-From the repository root, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment. Sign in with username `admin` and sample password `QualitxDemo!2026`. You can override the sample password with `ERP_ADMIN_PASSWORD`.
+From the repository root, install dependencies with `npm ci --prefix erp`, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment. Sign in with username `admin` and sample password `QualitxDemo!2026`. You can override the sample password with `ERP_ADMIN_PASSWORD`.
 
 ## Private deployment
 
@@ -28,7 +28,15 @@ Monthly budgets are fixed recurring targets. The overview, income and expense le
 
 The configured `admin` account is the primary administrator. Open **Users** to create additional accounts with individual usernames and passwords. Administrators can manage all records and accounts. ERP Users can view and add expense and income entries. Administrators retain access to corrections, project setup, employees, CNIC images, salary payouts, and bank records.
 
-From **Users**, administrators can disable or re-enable other accounts. Disabling an account also revokes its active sessions. Additional credentials are stored as salted scrypt password hashes, and the primary administrator is configured through the environment.
+From **Users**, administrators can disable or re-enable other accounts. Disabling an account also revokes its active sessions. Additional credentials are stored as salted scrypt password hashes, and the primary administrator starts with the configured environment password. After the first in-app password change, the saved hash overrides that password. All accounts can change their own password with the current one. Administrators can reset other non-primary accounts and edit their names and roles. Password and role changes revoke sessions.
+
+## Partner loans
+
+In **Bank Account**, record each partner’s opening debt for historical borrowing already reflected in the initial bank balance. Use withdrawals for new borrowing and repayments for funds returned to the bank. The history spans all dates. Only withdrawals and repayments from the bank opening date affect cash. These entries never affect profit sharing or employee loans. To correct an error, void the entry with a reason and record the replacement. Repayments must be covered on their transaction dates.
+
+## Employee PDFs
+
+In **Employees**, choose an experience letter or salary slip. Enter the designation and optional CNIC for that document. The ERP does not save those fields. Review the employment dates and salary before downloading. Salary slips use one to three consecutive individual pay periods. Salary includes any allowances already in the recorded salary. Each PDF uses the blank Qualitx letterhead. Use Latin characters for the built-in PDF font.
 
 ## Bank account and monthly settlement
 
@@ -70,7 +78,7 @@ Both Vercel projects deploy from GitHub `main`. The website project (`qualitx`) 
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |
 
-Hosted startup checks for schema version 3 or later and never runs migrations. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
+Hosted startup checks for schema version 4 or later and never runs migrations. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
 
 The hosted app stores records, session tokens, and sign-in limits in Turso so they work across Vercel instances. Image uploads on Vercel accept files up to 1 MB each. The maximum protects the combined photo and CNIC upload from the function request-size limit. Image data stays encrypted and is served through authenticated employee document routes.
 

@@ -28,6 +28,7 @@ try {
   const db = new DatabaseSync(snapshot);
   try {
     db.exec('PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE');
+    db.exec('DELETE FROM users WHERE id=0; DELETE FROM erp_sessions;');
     const update = db.prepare('UPDATE documents SET payload=? WHERE employee=? AND kind=?');
     const key = Buffer.from(secret, 'hex');
     for (const { employee, kind, payload } of db.prepare('SELECT employee,kind,payload FROM documents').all()) {
