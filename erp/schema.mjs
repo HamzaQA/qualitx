@@ -9,17 +9,26 @@ async function schemaVersion(db) {
 
 export async function initializeDatabase(db, { allowMigrations = true } = {}) {
   const version = await schemaVersion(db);
-  if (version >= 4) return;
-  if (!allowMigrations) throw new Error('ERP schema version 4 is required. Hosted startup cannot run migrations.');
+  if (version >= 5) return;
+  if (!allowMigrations) throw new Error('ERP schema version 5 is required. Hosted startup cannot run migrations.');
   if (version < 1) await initializeBaseSchema(db);
   if (version < 3) await migrateDonations(db);
-  await db.transaction(async () => {
+  if (version < 4) await db.transaction(async () => {
     await db.exec(`CREATE TABLE IF NOT EXISTS partner_loans (
       id INTEGER PRIMARY KEY AUTOINCREMENT, partner TEXT NOT NULL, date TEXT NOT NULL,
       kind TEXT NOT NULL CHECK(kind IN ('Opening debt','Withdrawal','Repayment')),
       amount INTEGER NOT NULL CHECK(amount>0), note TEXT NOT NULL,
       voidReason TEXT, voidBy TEXT
     ); INSERT OR IGNORE INTO erp_schema VALUES(4);`);
+  });
+  await db.transaction(async () => {
+    await db.exec(`CREATE TABLE IF NOT EXISTS personal_loans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL,
+      partner TEXT NOT NULL CHECK(partner IN ('Hamza','Abdul Rehman')),
+      kind TEXT NOT NULL CHECK(kind IN ('Loan','Repayment')),
+      amount INTEGER NOT NULL CHECK(amount>0), note TEXT NOT NULL,
+      voidReason TEXT, voidBy TEXT
+    ); INSERT OR IGNORE INTO erp_schema VALUES(5);`);
   });
 }
 

@@ -36,6 +36,10 @@ The configured `admin` account is the primary administrator. Open **Users** to c
 
 From **Users**, administrators can disable or re-enable other accounts. Disabling an account also revokes its active sessions. Additional credentials are stored as salted scrypt password hashes, and the primary administrator starts with the configured environment password. After the first in-app password change, the saved hash overrides that password. All accounts can change their own password with the current one. Administrators can reset other non-primary accounts and edit their names and roles. Password and role changes revoke sessions.
 
+## Personal loans
+
+Administrators can record personal loans between Hamza Majid and Abdul Rehman. Choose the card naming the borrower, then record a loan or partial repayment. The two balances are tracked independently across all dates. The net figure is informational. Personal entries never affect company funds, payroll or monthly settlement.
+
 ## Partner loans
 
 In **Bank Account**, record each partner’s opening debt for historical borrowing already reflected in the initial bank balance. Use withdrawals for new borrowing and repayments for funds returned to the bank. The history spans all dates. Only withdrawals and repayments from the bank opening date affect cash. These entries never affect profit sharing or employee loans. To correct an error, void the entry with a reason and record the replacement. Repayments must be covered on their transaction dates.
@@ -84,7 +88,7 @@ Both Vercel projects deploy from GitHub `main`. The website project (`qualitx`) 
 | `ERP_DOCUMENT_KEY` | A stable 32-byte key represented by 64 hex characters |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Supplied by the Turso integration for this project's database |
 
-Hosted startup checks for schema version 4 or later and never runs migrations. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
+Hosted startup checks for schema version 5 or later and never runs migrations. Manage database upgrades separately from deployment. Keep the existing database and encryption key when changing deployment settings.
 
 The hosted app stores records, session tokens, and sign-in limits in Turso so they work across Vercel instances. Image uploads on Vercel accept files up to 1 MB each. The maximum protects the combined photo and CNIC upload from the function request-size limit. Image data stays encrypted and is served through authenticated employee document routes.
 

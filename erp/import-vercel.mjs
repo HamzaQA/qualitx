@@ -6,7 +6,7 @@ import { encryptDocument } from './document-crypto.mjs';
 import { initializeDatabase, initialProjects } from './schema.mjs';
 
 const tables = ['users', 'budget', 'bank_opening', 'payroll', 'salary_payouts',
-  'employee_loans', 'partner_loans', 'bank_transfers', 'employees', 'documents', 'projects', 'expenses', 'income'];
+  'employee_loans', 'partner_loans', 'personal_loans', 'bank_transfers', 'employees', 'documents', 'projects', 'expenses', 'income'];
 
 export async function importDemo(source, db, key) {
   const snapshot = new DatabaseSync(source, { readOnly: true });
@@ -15,7 +15,7 @@ export async function importDemo(source, db, key) {
     snapshot.exec('BEGIN');
     if (snapshot.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok') throw new Error('The source database failed its integrity check.');
     for (const table of tables) {
-      if (table === 'partner_loans' && !snapshot.prepare("SELECT 1 FROM sqlite_schema WHERE name='partner_loans'").get()) {
+      if (['partner_loans','personal_loans'].includes(table) && !snapshot.prepare('SELECT 1 FROM sqlite_schema WHERE name=?').get(table)) {
         records.set(table, []);
         continue;
       }

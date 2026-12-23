@@ -100,3 +100,28 @@ test('salary includes fuel exactly once and total is before loan deductions', ()
   assert.deepEqual(salaryBreakdown({salary:75000, bonus:2000, loan:3000}), [70000,5000,2000,77000]);
   assert.deepEqual(salaryBreakdown({salary:5000, bonus:0}), [0,5000,0,5000]);
 });
+
+test('personal loans in both directions stay separate from company finances', async t => {
+  const {admin,login} = await setup(t);
+  const read = async () => (await admin(state)).json();
+  const before = await read();
+  const post = async (partner,kind,amount,date='2025-01-02') =>
+    (await admin('personal/loans','POST',{partner,kind,amount,date})).status;
+  assert.equal(await post('Hamza','Loan',12000),201);
+  assert.equal(await post('Abdul Rehman','Loan',2000),201);
+  assert.equal(await post('Hamza','Repayment',4000),201);
+  assert.equal(await post('Hamza','Repayment',1,'2025-01-01'),400);
+  assert.equal(await post('Abdul Rehman','Repayment',2001),400);
+  assert.equal((await admin('personal/loans/1/void','POST',{reason:'Correction'})).status,400);
+  assert.equal((await admin('personal/loans/2/void','POST',{reason:'Correction'})).status,200);
+  const after = await read();
+  assert.equal(after.personalLoans.length,3);
+  assert.equal(after.personalLoans[1].voidReason,'Correction');
+  assert.deepEqual(after.bank,before.bank);
+  assert.deepEqual(after.settlement,before.settlement);
+  const password = 'test-only-local-password';
+  await admin('users','POST',{name:'Test',username:'limited',role:'user',password});
+  const limited = await login('limited',password);
+  assert.equal((await limited('personal/loans','POST',{})).status,403);
+  assert.equal((await (await limited(state)).json()).personalLoans,undefined);
+});

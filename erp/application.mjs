@@ -321,8 +321,8 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
 
-  async function checkPartnerBalance(partner) {
-    const rows = await db.all('SELECT kind,amount FROM partner_loans WHERE partner=? AND voidReason IS NULL ORDER BY date,id', partner);
+  async function checkPartnerBalance(partner, table) {
+    const rows = await db.all(`SELECT kind,amount FROM ${table} WHERE partner=? AND voidReason IS NULL ORDER BY date,id`, partner);
     let outstanding = 0;
     for (const row of rows) {
       outstanding += row.kind === 'Repayment' ? -row.amount : row.amount;
@@ -402,6 +402,7 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
     `, datePattern, datePattern);
     return {
       ...ledger, budget, bank, salaries, monthlySalariesPaid,
+      personalLoans: await db.all('SELECT * FROM personal_loans ORDER BY date DESC,id DESC'),
       donation: { startMonth: donationStartMonth, allocated, spent, remaining: allocated - spent },
       accounts: [primaryAccount, ...(await db.all('SELECT id,username,name,role,active FROM users WHERE id<>0 ORDER BY username'))],
       settlement: monthlySettlement({ month, income, expenses, budget: { ...budget, office }, transfers: bank.transfers }),
@@ -600,30 +601,35 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
         });
         return send(201, payroll);
       }
-      const voidLoan = /^\/api\/bank\/loans\/(\d+)\/void$/.exec(path);
-      if (method === 'POST' && voidLoan) {
-        const { reason } = await jsonBody(request,4096);
-        await db.transaction(async () => {
-          const row = await db.get('SELECT partner FROM partner_loans WHERE id=? AND voidReason IS NULL', voidLoan[1]);
-          if (!row) throw new RequestError('Entry missing or already voided.',409);
-          await db.run('UPDATE partner_loans SET voidReason=?,voidBy=? WHERE id=?',string(reason,'reason',250),user.username,voidLoan[1]);
-          await checkPartnerBalance(row.partner);
-        });
-        return send(200, { voided:true });
-      }
-      if (method === 'POST' && path === '/api/bank/loans') {
-        const body = await jsonBody(request);
-        const partner = choice(body.partner, partners, 'partner');
-        const kind = choice(body.kind, ['Opening debt','Withdrawal','Repayment'], 'entry type');
+      const loanRoute = /^\/api\/(bank|personal)\/loans(?:\/(\d+)\/void)?$/.exec(path);
+      if (method === 'POST' && loanRoute) {
+        const personal = loanRoute[1] === 'personal';
+        const table = personal ? 'personal_loans' : 'partner_loans';
+        const body = await jsonBody(request,4096);
+        const id = loanRoute[2];
+        if (id) {
+          await db.transaction(async () => {
+            const row = await db.get(`SELECT partner FROM ${table} WHERE id=? AND voidReason IS NULL`, id);
+            if (!row) throw new RequestError('Entry missing or already voided.',409);
+            await db.run(`UPDATE ${table} SET voidReason=?,voidBy=? WHERE id=?`,string(body.reason,'reason',250),user.username,id);
+            await checkPartnerBalance(row.partner, table);
+          });
+          return send(200, { voided:true });
+        }
+        const partner = choice(body.partner, partners, 'borrower');
+        const kinds = personal ? ['Loan','Repayment'] : ['Opening debt','Withdrawal','Repayment'];
+        const kind = choice(body.kind, kinds, 'entry type');
         const when = date(body.date);
         if (when > todayInKarachi()) throw new RequestError('Use today or an earlier date.');
         await db.transaction(async () => {
-          const opening = await db.get('SELECT date FROM bank_opening WHERE id=1');
-          if (kind !== 'Opening debt' && (!opening || when < opening.date))
-            throw new RequestError('Set the bank opening date first. Use opening debt for earlier borrowing.');
-          await db.run('INSERT INTO partner_loans(partner,date,kind,amount,note) VALUES(?,?,?,?,?)',
+          if (!personal && kind !== 'Opening debt') {
+            const opening = await db.get('SELECT date FROM bank_opening WHERE id=1');
+            if (!opening || when < opening.date)
+              throw new RequestError('Set the bank opening date first. Use opening debt for earlier borrowing.');
+          }
+          await db.run(`INSERT INTO ${table}(partner,date,kind,amount,note) VALUES(?,?,?,?,?)`,
             partner, when, kind, integer(body.amount,'amount',1), string(body.note ?? '', 'note', 250, true));
-          await checkPartnerBalance(partner);
+          await checkPartnerBalance(partner, table);
         });
         return send(201, { recorded: true });
       }

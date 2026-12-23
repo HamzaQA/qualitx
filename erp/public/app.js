@@ -13,7 +13,7 @@ const pkr = value => `PKR ${currency.format(value)}`;
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const sum = rows => rows.reduce((total, row) => total + row.amount, 0);
 const ledgerViews = ['expenses', 'income'];
-const adminViews = ['overview', 'employees', 'salary', ...ledgerViews, 'bank', 'users'];
+const adminViews = ['overview', 'employees', 'salary', ...ledgerViews, 'bank', 'personal', 'users'];
 const roleLabel = role => role === 'admin' ? 'Administrator' : 'ERP User';
 const accountName = value => ({ Qualitx: 'Qualitx bank account', Hamza: 'Hamza Majid', 'Abdul Rehman': 'Abdul Rehman' })[value];
 const bankCurrency = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -449,6 +449,62 @@ document.querySelector('#change-password').onclick = () => {
   if (state) passwordEditor(state.user);
 };
 
+const personalPartners = ['Hamza','Abdul Rehman'];
+const otherPartner = borrower => personalPartners.find(name => name !== borrower);
+function personalBalance(borrower) {
+  return state.personalLoans.reduce((sum,row) => row.partner !== borrower || row.voidReason
+    ? sum : sum + (row.kind === 'Loan' ? row.amount : -row.amount), 0);
+}
+function personalDirection(row) {
+  const from = row.kind === 'Loan' ? otherPartner(row.partner) : row.partner;
+  return accountName(from) + ' → ' + accountName(otherPartner(from));
+}
+function personalPage() {
+  const net = personalBalance('Hamza') - personalBalance('Abdul Rehman');
+  const payer = net > 0 ? 'Hamza' : 'Abdul Rehman';
+  const summary = net ? accountName(payer) + ' owes ' + accountName(otherPartner(payer)) + ' ' + paisa(Math.abs(net))
+    : 'No net amount due';
+  const cards = personalPartners.map(borrower => {
+    const balance = personalBalance(borrower);
+    return `<article class="card breakdown">
+      <h3>${accountName(borrower)} owes ${accountName(otherPartner(borrower))}</h3>
+      <dl><div class="settlement-due"><dt>Outstanding</dt><dd>${paisa(balance)}</dd></div></dl>
+      <div class="actions">${button('personal:loan:'+borrower,'Record loan',true)}
+      ${balance ? button('personal:repay:'+borrower,'Record repayment') : ''}</div>
+    </article>`;
+  }).join('');
+  return header('Personal Loans','All dates · Excluded from Qualitx bank activity and profit settlements') +
+    `<section class="bank-section"><h2>Net balance · ${summary}</h2>
+    <p class="muted">Each balance stays open until you record a repayment. The net amount is for reference.</p>
+    <div class="breakdown-grid loan-cards">${cards}</div></section>
+    <section class="bank-section">${table(['Date','Entry','From → To','Note','Amount','Action'],
+      state.personalLoans.map(row => `<tr><td>${row.date}</td><td>${row.kind}</td><td>${personalDirection(row)}</td>
+      <td>${escape(row.note || '—')}</td><td>${paisa(row.amount)}</td>
+      <td>${row.voidReason ? 'Voided by '+escape(row.voidBy)+' · '+escape(row.voidReason) : button('personal:void:'+row.id,'Void',true)}</td></tr>`),
+      'No personal loans recorded.',{title:'Personal loan history',label:'Search history'})}</section>`;
+}
+function personalEditor(action, id) {
+  if (action === 'void') {
+    const row = state.personalLoans.find(item => item.id === Number(id));
+    return openEditor('Void personal entry', `<p>${personalDirection(row)} · ${row.kind} · ${paisa(row.amount)} · ${row.date}</p>` +
+      input('reason','Reason','','text','required maxlength="250"'), async data => {
+        await api('personal/loans/'+id+'/void','POST',{reason:data.get('reason')});
+        return 'Entry voided and kept in history.';
+      },'Void entry');
+  }
+  const repay = action === 'repay';
+  const kind = repay ? 'Repayment' : 'Loan';
+  openEditor(repay ? 'Record personal repayment' : 'Record personal loan',
+    `<p><strong>${personalDirection({partner:id,kind})}</strong></p>
+    <p>${accountName(id)} currently owes ${accountName(otherPartner(id))} ${paisa(personalBalance(id))}.</p>` +
+    input('date','Transaction date',state.bank.today,'date',`required max="${state.bank.today}"`) +
+    input('amount','Amount (PKR)','','number','required min="0.01" step="0.01"') +
+    input('note','Note (optional)','','text','maxlength="250"'), async data => {
+      await api('personal/loans','POST',{...Object.fromEntries(data),partner:id,kind,amount:toPaisa(data.get('amount'))});
+      return 'Personal '+kind.toLowerCase()+' recorded.';
+    },repay ? 'Record repayment' : 'Record loan');
+}
+
 function loanPanel(bank) {
   const cards = state.settlement.partners.map(({partner}) => {
     const entries = bank.loans.filter(row => row.partner === partner && !row.voidReason);
@@ -582,7 +638,7 @@ function render() {
     else link.removeAttribute('aria-current');
   }
   for (const group of document.querySelectorAll('.nav-group')) group.hidden = !group.querySelector('a:not([hidden])');
-  const pagesByName = { overview, employees, salary: salaryPage, bank: bankPage, users: usersPage };
+  const pagesByName = { overview, employees, salary: salaryPage, bank: bankPage, personal: personalPage, users: usersPage };
   view.innerHTML = ledgerViews.includes(current) ? ledger(current) : pagesByName[current]();
 }
 function input(name, label, value = '', type = 'text', attributes = 'required') {
@@ -677,6 +733,7 @@ view.addEventListener('click', event => {
   const target = event.target.closest('button[data-action]');
   if (!target || !state) return;
   const [type, action, id] = target.dataset.action.split(':');
+  if (type === 'personal') return personalEditor(action,id);
   if (type === 'pdf') return documentEditor(state.employees.find(e => e.id === Number(id)),action);
   if (type === 'users') {
     userEditor(action, id);
