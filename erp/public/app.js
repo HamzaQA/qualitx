@@ -61,7 +61,10 @@ async function refresh() {
     if (request !== loading) return;
     state = result;
     loadedMonth = requestedMonth;
-    document.querySelector('#mode').hidden = !state.demo;
+    const mode = document.querySelector('#mode');
+    const local = location.origin === 'http://127.0.0.1:4198' && !state.demo;
+    mode.hidden = !state.demo && !local;
+    mode.textContent = local ? 'Local database' : 'Local demo';
     const accountLabel = document.querySelector('#account-label');
     document.querySelector('#account-name').textContent = state.user.username;
     document.querySelector('#account-role').textContent = roleLabel(state.user.role);

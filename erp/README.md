@@ -2,6 +2,12 @@
 
 The ERP runs as a separate Node.js 22+ application from this directory. The website's root Vercel project continues to build the static marketing site.
 
+## Persistent local testing
+
+On the configured development machine use `npm run local --prefix erp` from the repository root. Open http://127.0.0.1:4198 and sign in as `admin`. The initial local password is in `erp/.data/local/admin-password.txt`. After changing it in the app, use the new password.
+
+Keep using the existing `erp/.data/local/erp.sqlite` and its local document key across testing sessions. The launcher never imports production data or replaces the database. Keep the entire private directory out of Git and deployments. Use the separate demo only when an empty sandbox is specifically needed.
+
 ## Local preview
 
 From the repository root, install dependencies with `npm ci --prefix erp`, run `node erp/server.mjs --demo` and open `http://127.0.0.1:4174`. The local demo stores records in `erp/.data/demo-4174.sqlite` and disables CNIC uploads. If you set `ERP_PORT`, keep using that port to reopen the same database. This local mode uses a separate database from the private deployment. Sign in with username `admin` and sample password `QualitxDemo!2026`. You can override the sample password with `ERP_ADMIN_PASSWORD`.
