@@ -456,32 +456,31 @@ function personalBalance(borrower) {
     ? sum : sum + (row.kind === 'Loan' ? row.amount : -row.amount), 0);
 }
 function personalDirection(row) {
-  const from = row.kind === 'Loan' ? otherPartner(row.partner) : row.partner;
-  return accountName(from) + ' → ' + accountName(otherPartner(from));
+  const verb = row.kind === 'Loan' ? ' borrowed from ' : ' repaid ';
+  return accountName(row.partner) + verb + accountName(otherPartner(row.partner));
 }
+const personalAmount = amount => amount % 100 ? paisa(amount) : pkr(amount / 100);
+const personalNet = () => personalBalance('Hamza') - personalBalance('Abdul Rehman');
+
 function personalPage() {
-  const net = personalBalance('Hamza') - personalBalance('Abdul Rehman');
+  const net = personalNet();
   const payer = net > 0 ? 'Hamza' : 'Abdul Rehman';
-  const summary = net ? accountName(payer) + ' owes ' + accountName(otherPartner(payer)) + ' ' + paisa(Math.abs(net))
-    : 'No net amount due';
-  const cards = personalPartners.map(borrower => {
-    const balance = personalBalance(borrower);
-    return `<article class="card breakdown">
-      <h3>${accountName(borrower)} owes ${accountName(otherPartner(borrower))}</h3>
-      <dl><div class="settlement-due"><dt>Outstanding</dt><dd>${paisa(balance)}</dd></div></dl>
-      <div class="actions">${button('personal:loan:'+borrower,'Record loan',true)}
-      ${balance ? button('personal:repay:'+borrower,'Record repayment') : ''}</div>
-    </article>`;
-  }).join('');
-  return header('Personal Loans','All dates · Excluded from Qualitx bank activity and profit settlements') +
-    `<section class="bank-section"><h2>Net balance · ${summary}</h2>
-    <p class="muted">Each balance stays open until you record a repayment. The net amount is for reference.</p>
-    <div class="breakdown-grid loan-cards">${cards}</div></section>
-    <section class="bank-section">${table(['Date','Entry','From → To','Note','Amount','Action'],
-      state.personalLoans.map(row => `<tr><td>${row.date}</td><td>${row.kind}</td><td>${personalDirection(row)}</td>
-      <td>${escape(row.note || '—')}</td><td>${paisa(row.amount)}</td>
+  const summary = net ? accountName(payer) + ' owes ' + accountName(otherPartner(payer)) : 'No payment due';
+  const open = personalPartners.filter(personalBalance);
+  return header('Personal Loans','All dates · Separate from Qualitx finances') +
+    `<section class="card personal-summary">
+      <div><h2>${summary}</h2><strong>${personalAmount(Math.abs(net))}</strong>
+      ${open.length === 2 ? `<details><summary>How this is calculated</summary>
+        ${open.map(name => `<p>${accountName(name)} still owes ${personalAmount(personalBalance(name))} on individual loans.</p>`).join('')}
+        <p>The difference is the amount needed to settle up.</p></details>` : ''}</div>
+      <div class="actions">${button('personal:loan','Record loan',!!open.length)}
+      ${open.length ? button('personal:repay','Record repayment') : ''}</div>
+    </section>
+    <section class="bank-section">${table(['Date','Transaction','Amount','Action'],
+      state.personalLoans.map(row => `<tr><td>${row.date}</td><td>${personalDirection(row)}
+      ${row.note ? `<small>${escape(row.note)}</small>` : ''}</td><td>${personalAmount(row.amount)}</td>
       <td>${row.voidReason ? 'Voided by '+escape(row.voidBy)+' · '+escape(row.voidReason) : button('personal:void:'+row.id,'Void',true)}</td></tr>`),
-      'No personal loans recorded.',{title:'Personal loan history',label:'Search history'})}</section>`;
+      'No personal loans recorded.',{title:'History',label:'Search history'})}</section>`;
 }
 function personalEditor(action, id) {
   if (action === 'void') {
@@ -494,15 +493,20 @@ function personalEditor(action, id) {
   }
   const repay = action === 'repay';
   const kind = repay ? 'Repayment' : 'Loan';
-  openEditor(repay ? 'Record personal repayment' : 'Record personal loan',
-    `<p><strong>${personalDirection({partner:id,kind})}</strong></p>
-    <p>${accountName(id)} currently owes ${accountName(otherPartner(id))} ${paisa(personalBalance(id))}.</p>` +
+  const net = personalNet();
+  const choices = personalPartners.filter(name => !repay || personalBalance(name))
+    .map(name => [name,personalDirection({partner:name,kind})]);
+  const selected = repay && net ? (net > 0 ? 'Hamza' : 'Abdul Rehman') : null;
+  openEditor(repay ? 'Record repayment' : 'Record loan',
+    select('partner',repay ? 'Who paid back the money?' : 'Who borrowed the money?',choices,selected) +
     input('date','Transaction date',state.bank.today,'date',`required max="${state.bank.today}"`) +
     input('amount','Amount (PKR)','','number','required min="0.01" step="0.01"') +
     input('note','Note (optional)','','text','maxlength="250"'), async data => {
-      await api('personal/loans','POST',{...Object.fromEntries(data),partner:id,kind,amount:toPaisa(data.get('amount'))});
+      await api('personal/loans','POST',{...Object.fromEntries(data),kind,amount:toPaisa(data.get('amount'))});
       return 'Personal '+kind.toLowerCase()+' recorded.';
     },repay ? 'Record repayment' : 'Record loan');
+  if (selected) fields.querySelector('[name=amount]').value = Math.abs(net) / 100;
+  if (repay) fields.querySelector('[name=partner]').onchange = () => { fields.querySelector('[name=amount]').value = ''; };
 }
 
 function loanPanel(bank) {

@@ -496,3 +496,9 @@ input:not([type="checkbox"]), select, textarea {
     content: attr(data-label); display:block; color:var(--muted); font-size:12px;
   }
 }
+.personal-summary { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:18px; padding:22px; }
+.personal-summary h2 { font-size:18px; }
+.personal-summary strong { display:block; margin-top:4px; font-size:clamp(24px,3vw,36px); letter-spacing:-.03em; }
+.personal-summary details, .personal-summary + section td small { display:block; color:var(--muted); font-size:14px; margin-top:6px; overflow-wrap:anywhere; }
+.personal-summary summary { cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+.personal-summary details p { margin-top:6px; }
