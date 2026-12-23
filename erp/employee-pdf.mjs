@@ -5,14 +5,20 @@ const month = value => new Date(value.slice(0,7) + '-01T00:00:00Z')
   .toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const money = n => n.toLocaleString('en-US');
 
-export async function employeePDF({ name, designation, cnic, start, end, salary, payments }) {
+export const fuelAllowance = 5000;
+
+export function salaryBreakdown({ salary, bonus }) {
+  return [salary - fuelAllowance, fuelAllowance, bonus, salary + bonus];
+}
+
+export async function employeePDF({ current, name, designation, cnic, start, end, salary, payments }) {
   const doc = await PDFDocument.load(readFileSync(new URL('./public/letterhead.pdf', import.meta.url)));
   const page = doc.getPage(0);
   const normal = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const title = payments ? 'SALARY SLIP' : 'TO WHOM IT MAY CONCERN';
   doc.setTitle(title);
-  let y = payments ? 650 : 565;
+  let y = payments ? 680 : 565;
   function draw(text, x, font = normal, size = 14) {
     page.drawText(text, { x, y, font, size });
   }
@@ -47,20 +53,27 @@ export async function employeePDF({ name, designation, cnic, start, end, salary,
   } else {
     paragraph('Employee name: ' + identity);
     paragraph('Designation: ' + designation);
-    draw('Monthly breakdown (PKR)',72,bold);
-    y -= 38;
-    const rows = [['Details', p => month(p.month)], ['Salary', p => money(p.salary)],
-      ['Bonus', p => money(p.bonus)], ['Loan deduction', p => money(p.loan)],
-      ['Net salary', p => money(p.salary + p.bonus - p.loan)]];
-    for (const [label, value] of rows) {
-      if (label === 'Details' || label === 'Net salary')
-        page.drawRectangle({ x:62, y:y-10, width:471, height:31, color:rgb(.94,.95,.96) });
-      draw(label,72,bold,11);
-      payments.forEach((p,i) => {
-        const text = value(p);
-        draw(text, 523 - (payments.length-1-i)*114 - normal.widthOfTextAtSize(text,11), normal,11);
+    if (current) paragraph('Currently employed at Qualitx.');
+    const headings = ['Basic Salary', 'Fuel Allowance', 'Bonus', 'Total Salary'];
+    function columns(values, font, size) {
+      values.forEach((text,i) => {
+        const right = 169 + i * 118;
+        draw(text, right - font.widthOfTextAtSize(text, size), font, size);
       });
-      y -= 33;
+    }
+    for (const payment of payments) {
+      draw(month(payment.month) + ' (PKR)', 72, bold, 12);
+      y -= 25;
+      page.drawRectangle({ x:62, y:y-8, width:471, height:24, color:rgb(.94,.95,.96) });
+      columns(headings, bold, 11);
+      y -= 24;
+      columns(salaryBreakdown(payment).map(money), normal, 11);
+      if (payment.loan) {
+        y -= 19;
+        draw('Loan deduction: PKR ' + money(payment.loan) + '     Net paid: PKR ' +
+          money(payment.salary + payment.bonus - payment.loan),72,normal,10);
+      }
+      y -= 28;
     }
   }
   if (y < 130) throw new RangeError('Content too long');

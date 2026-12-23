@@ -42,7 +42,7 @@ In **Bank Account**, record each partner’s opening debt for historical borrowi
 
 ## Employee PDFs
 
-In **Employees**, choose an experience letter or salary slip. Enter the designation and optional CNIC for that document. The ERP does not save those fields. Review the employment dates and salary before downloading. Salary slips use one to three consecutive individual pay periods. Salary includes any allowances already in the recorded salary. Each PDF uses the blank Qualitx letterhead. Use Latin characters for the built-in PDF font.
+In **Employees**, choose an experience letter or salary slip. Enter the designation and optional CNIC for that document. The ERP does not save those fields. Review the employment dates and salary before downloading. Salary slips use one to three consecutive individual pay periods. Currently employed defaults to the employee’s active status and affects only the PDF. Basic salary excludes the PKR 5,000 fuel allowance already included in recorded salary. Total salary includes bonus. Any loan deduction and net paid appear separately. Each PDF uses the blank Qualitx letterhead. Use Latin characters for the built-in PDF font.
 
 ## Bank account and monthly settlement
 

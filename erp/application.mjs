@@ -1,4 +1,4 @@
-import { employeePDF } from './employee-pdf.mjs';
+import { employeePDF, fuelAllowance } from './employee-pdf.mjs';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { bankRecipient, donationAllocatedThrough, donationStartMonth, monthlySettlement, partners, previousMonth } from './accounting.mjs';
@@ -530,13 +530,16 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
         if (!employee) throw new RequestError('Employee not found.', 404);
         const details = {
           name: employee.firstName + ' ' + employee.lastName,
+          current: body.current ?? (employee.status === 'Active' && !body.end),
           designation: string(body.designation, 'designation', 100),
           cnic: string(body.cnic ?? '', 'CNIC', 15, true),
         };
+        if (typeof details.current !== 'boolean') throw new RequestError('Check employment status.');
         if (details.cnic && !/^\d{5}-\d{7}-\d$/.test(details.cnic)) throw new RequestError('Use CNIC format 12345-1234567-1.');
         if (pdf[2] === 'experience') {
           details.start = date(body.start);
-          details.end = body.end ? date(body.end) : null;
+          if (!details.current && !body.end) throw new RequestError('Enter an end date or select currently employed.');
+          details.end = details.current ? null : date(body.end);
           if (details.start > todayInKarachi() || (details.end && (details.end < details.start || details.end > todayInKarachi())))
             throw new RequestError('Check employment dates.');
           details.salary = body.salary == null || body.salary === '' ? null : integer(Number(body.salary), 'salary');
@@ -546,6 +549,8 @@ export async function createERP({ db, demo = false, origin, port = 4174, hosted 
           let first = last;
           for (let i = 1; i < count; i++) first = previousMonth(first);
           details.payments = await db.all('SELECT * FROM salary_payouts WHERE employee=? AND month BETWEEN ? AND ? ORDER BY month', employee.id, first, last);
+          if (details.payments.some(row => row.salary < fuelAllowance))
+            throw new RequestError('Recorded salary is below the PKR 5,000 fuel allowance. Review the selected pay periods.');
           if (details.payments.length !== count) throw new RequestError('Choose months with recorded individual salary payouts.');
         }
         let bytes;

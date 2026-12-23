@@ -492,15 +492,15 @@ function documentEditor(employee, kind) {
     `<p><strong>${escape(name)}</strong> · Qualitx letterhead</p>` +
     input('designation','Designation','','text','required maxlength="100"') +
     input('cnic','CNIC (optional)','','text','placeholder="12345-1234567-1" maxlength="15" autocomplete="off"') +
+    `<label class="checkbox"><input type="checkbox" name="current" ${employee.status === 'Active' ? 'checked' : ''}> Currently employed at Qualitx</label>` +
     (letter ? '<div class="field-grid">' + input('start','Start date',employee.joinDate,'date') +
-      input('end','End date', '', 'date', employee.status === 'Active' ? '' : 'required') + '</div>' +
-      '<p class="muted">Leave the end date blank for current employment.</p>' +
+      input('end','End date', '', 'date') + '</div>' +
       input('salary','Monthly salary (PKR) · clear to omit',employee.salary || '','number','min="0" step="1"') :
       input('month','Last pay period',state.salaries.month,'month') +
       select('count','Include',['1','2','3'].map(n=>[n,n === '1' ? 'One month' : n+' consecutive months']),'1') +
-      '<p class="muted">Uses recorded salary, bonus and loan deductions for each paid month.</p>'),
+      '<p class="muted">Each paid month includes PKR 5,000 fuel allowance within salary. Bonuses are added once. Check the box to confirm current employment on the slip.</p>'),
     async data => {
-      const res = await fetch('/api/employees/'+employee.id+'/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(data))});
+      const res = await fetch('/api/employees/'+employee.id+'/'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...Object.fromEntries(data),current:data.has("current")})});
       if (!res.ok) throw new Error((await res.json()).error);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(await res.blob());
@@ -509,6 +509,17 @@ function documentEditor(employee, kind) {
       setTimeout(()=>URL.revokeObjectURL(link.href),30000);
       return 'PDF generated.';
     },'Download PDF');
+  if (letter) {
+    const current = fields.querySelector('[name=current]');
+    const end = fields.querySelector('[name=end]');
+    function updatePeriod() {
+      end.disabled = current.checked;
+      end.required = !current.checked;
+      end.closest('label').hidden = current.checked;
+    }
+    current.onchange = updatePeriod;
+    updatePeriod();
+  }
 }
 
 function usersPage() {

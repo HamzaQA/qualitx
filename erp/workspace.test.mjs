@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { localDatabase } from './database.mjs';
 import { createERP } from './application.mjs';
+import { salaryBreakdown } from './employee-pdf.mjs';
 import { PDFDocument } from 'pdf-lib';
 
 async function setup(t) {
@@ -79,6 +80,12 @@ test('PDFs use the employee and require recorded pay periods',async t => {
   await db.exec("INSERT INTO employees VALUES(1,'Test','Person',50000,'2020-01-01',0,'Active')");
   const data = {designation:'QA Engineer',start:'2020-01-01',month:'2025-01',count:1};
   const pdf = kind => admin('employees/1/'+kind,'POST',data);
+  data.current = false;
+  assert.equal((await pdf('experience')).status,400);
+  data.end = '2024-12-15';
+  assert.equal((await pdf('experience')).status,200);
+  data.current = true;
+  delete data.end;
   assert.equal((await pdf('salary')).status,400);
   await db.exec("INSERT INTO salary_payouts VALUES('2025-01',1,'Test Person','2025-02-01',50000,1000,500,1)");
   for (const kind of ['experience','salary']) {
@@ -87,4 +94,9 @@ test('PDFs use the employee and require recorded pay periods',async t => {
     assert.equal(r.headers.get('content-type'),'application/pdf');
     assert.equal((await PDFDocument.load(await r.arrayBuffer())).getPageCount(),1);
   }
+});
+
+test('salary includes fuel exactly once and total is before loan deductions', () => {
+  assert.deepEqual(salaryBreakdown({salary:75000, bonus:2000, loan:3000}), [70000,5000,2000,77000]);
+  assert.deepEqual(salaryBreakdown({salary:5000, bonus:0}), [0,5000,0,5000]);
 });
